@@ -16,6 +16,11 @@ import {
   Sparkles,
   Upload,
   Wand2,
+  Globe,
+  Link as LinkIcon,
+  ExternalLink,
+  Check,
+  X,
 } from 'lucide-react';
 import type {
   ChannelId,
@@ -100,7 +105,69 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduleDate, setScheduleDate] = useState('2026-11-27');
-  const [scheduleTime, setScheduleTime] = useState('19:30');
+  const [scheduleTime, setScheduleTime] = useState("19:30");
+  const [showIngestModal, setShowIngestModal] = useState(false);
+  const [ingestUrl, setIngestUrl] = useState("");
+  const [ingesting, setIngesting] = useState(false);
+  const [ingestError, setIngestError] = useState<string | null>(null);
+  const [extractedData, setExtractedData] = useState<{
+    title: string;
+    description: string;
+    suggestedCaption: string;
+    siteName: string;
+    ogImage: string | null;
+    sourceUrl: string;
+  } | null>(null);
+
+  const handleFetchUrl = async () => {
+    if (!ingestUrl.trim()) return;
+    setIngesting(true);
+    setIngestError(null);
+    setExtractedData(null);
+    try {
+      const res = await fetch("/api/v1/ingest-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: ingestUrl.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        setIngestError(json.error?.message || "Không thể trích xuất nội dung từ liên kết này.");
+        return;
+      }
+      setExtractedData(json.data);
+    } catch {
+      setIngestError("Lỗi kết nối khi gửi yêu cầu trích xuất nội dung.");
+    } finally {
+      setIngesting(false);
+    }
+  };
+
+  const handleApplyExtractedData = () => {
+    if (!extractedData) return;
+    onChangeMasterTitle(extractedData.title);
+    onChangeMasterContent(extractedData.suggestedCaption);
+    if (extractedData.ogImage) {
+      onSelectMedia({
+        id: `web-img-${Date.now()}`,
+        name: `${extractedData.siteName || "web"}-anh.jpg`,
+        kind: "image",
+        url: extractedData.ogImage,
+        previewUrl: extractedData.ogImage,
+        width: 1200,
+        height: 630,
+        aspectLabel: "16:9",
+        cropMode: "smart_focus",
+        manualFocusX: 50,
+        manualFocusY: 50,
+        coverApplied: true,
+        watermarkApplied: true,
+      });
+    }
+    setShowIngestModal(false);
+    setExtractedData(null);
+    setIngestUrl("");
+  };
 
   const planSpec = PLAN_SPECS[workspace.plan];
   const aiRemaining =
@@ -273,28 +340,40 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
           <p className="text-[11px] text-slate-500">{TONE_LABELS[tone].desc}</p>
         </div>
 
-        {/* Nút Sinh 6 Biến Thể + Hạn mức còn lại */}
+                {/* Nút Sinh 6 Biến Thể + Hạn mức còn lại */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
           <div className="text-xs text-slate-600">
-            Lượt viết tự động còn lại:{' '}
-            <strong className={`tabular-nums ${aiExhausted ? 'text-rose-600' : 'text-indigo-700'}`}>
+            Lượt viết tự động còn lại:{" "}
+            <strong className={`tabular-nums ${aiExhausted ? "text-rose-600" : "text-indigo-700"}`}>
               {aiRemaining}
-            </strong>{' '}
+            </strong>{" "}
             lượt trong tháng
           </div>
-          <button
-            type="button"
-            disabled={isViewer || aiGenerating || aiExhausted}
-            onClick={onGenerateAiVariants}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50 transition cursor-pointer"
-          >
-            {aiGenerating ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
-            )}
-            <span>{aiGenerating ? 'Đang tạo 6 bản nội dung...' : 'Tự Động Tạo 6 Biến Thể'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isViewer}
+              onClick={() => setShowIngestModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 cursor-pointer"
+              title="Dán link bài viết hoặc sản phẩm từ bất kỳ website nào để trích xuất tự động"
+            >
+              <Globe className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Thu Thập Từ Link Web</span>
+            </button>
+            <button
+              type="button"
+              disabled={isViewer || aiGenerating || aiExhausted}
+              onClick={onGenerateAiVariants}
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50 transition cursor-pointer"
+            >
+              {aiGenerating ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>{aiGenerating ? "Đang tạo 6 bản nội dung..." : "Tự Động Tạo 6 Biến Thể"}</span>
+            </button>
+          </div>
         </div>
       </section>
 

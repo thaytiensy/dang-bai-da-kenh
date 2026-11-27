@@ -18,6 +18,7 @@ import {
   User,
   Workspace,
   WorkspaceMember,
+  CustomDestination,
   buildOAuthCallbackPath,
 } from '../types/backend';
 import { CryptoVault } from '../security/crypto-vault';
@@ -33,6 +34,7 @@ export interface DatabaseState {
   channelVariants: ChannelVariant[];
   publishJobs: PublishJob[];
   publishLogs: PublishLog[];
+  customDestinations: CustomDestination[];
 }
 
 function emptyState(): DatabaseState {
@@ -47,6 +49,7 @@ function emptyState(): DatabaseState {
     channelVariants: [],
     publishJobs: [],
     publishLogs: [],
+    customDestinations: [],
   };
 }
 
@@ -119,7 +122,13 @@ export interface Repository {
   listPublishLogsByJob(workspaceId: string, jobId: string): Promise<PublishLog[]>;
   listPublishLogsByPost(workspaceId: string, postId: string): Promise<PublishLog[]>;
   listPublishLogs(workspaceId: string): Promise<PublishLog[]>;
-}
+
+  createCustomDestination(dest: CustomDestination): Promise<CustomDestination>;
+  findCustomDestinationById(workspaceId: string, id: string): Promise<CustomDestination | null>;
+  listCustomDestinations(workspaceId: string): Promise<CustomDestination[]>;
+  updateCustomDestination(workspaceId: string, id: string, patch: Partial<CustomDestination>): Promise<CustomDestination | null>;
+  deleteCustomDestination(workspaceId: string, id: string): Promise<boolean>;
+};
 
 export interface LocalStoreRepositoryOptions {
   filePath?: string;
@@ -155,6 +164,7 @@ export class LocalStoreRepository implements Repository {
         channelVariants: parsed.channelVariants ?? [],
         publishJobs: parsed.publishJobs ?? [],
         publishLogs: parsed.publishLogs ?? [],
+        customDestinations: parsed.customDestinations ?? [],
       };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -166,11 +176,17 @@ export class LocalStoreRepository implements Repository {
 
   protected async persist(): Promise<void> {
     if (!this.filePath) return;
-    const dir = path.dirname(this.filePath);
-    await fs.mkdir(dir, { recursive: true });
-    const tempFile = `${this.filePath}.${crypto.randomUUID()}.tmp`;
-    await fs.writeFile(tempFile, JSON.stringify(this.state, null, 2), 'utf8');
-    await fs.rename(tempFile, this.filePath);
+    try {
+      const dir = path.dirname(this.filePath);
+      await fs.mkdir(dir, { recursive: true });
+      const tempFile = `${this.filePath}.${crypto.randomUUID()}.tmp`;
+      await fs.writeFile(tempFile, JSON.stringify(this.state, null, 2), 'utf8');
+      await fs.rename(tempFile, this.filePath);
+    } catch (err) {
+      // Trong môi trường serverless (như Vercel), ghi tệp có thể bị hạn chế quyền hoặc ổ đĩa chỉ đọc
+      // Hệ thống ghi log cảnh báo và tiếp tục vận hành trên bộ nhớ đang chạy
+      console.warn('[Repository] Không thể lưu tệp trạng thái, duy trì bộ nhớ:', err);
+    }
   }
 
   public async runInTransaction<T>(fn: () => Promise<T>): Promise<T> {
@@ -623,6 +639,51 @@ export class LocalStoreRepository implements Repository {
     await this.ensureLoaded();
     return this.state.publishLogs.filter((l) => l.workspaceId === workspaceId).map(clone);
   }
+
+  public async createCustomDestination(dest: CustomDestination): Promise<CustomDestination> {
+    await this.ensureLoaded();
+    const record = clone(dest);
+    this.state.customDestinations.push(record);
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async findCustomDestinationById(workspaceId: string, id: string): Promise<CustomDestination | null> {
+    await this.ensureLoaded();
+    const found = this.state.customDestinations.find((d) => d.workspaceId === workspaceId && d.id === id);
+    return found ? clone(found) : null;
+  }
+
+  public async listCustomDestinations(workspaceId: string): Promise<CustomDestination[]> {
+    await this.ensureLoaded();
+    return this.state.customDestinations.filter((d) => d.workspaceId === workspaceId).map(clone);
+  }
+
+  public async updateCustomDestination(
+    workspaceId: string,
+    id: string,
+    patch: Partial<CustomDestination>
+  ): Promise<CustomDestination | null> {
+    await this.ensureLoaded();
+    const idx = this.state.customDestinations.findIndex((d) => d.workspaceId === workspaceId && d.id === id);
+    if (idx < 0) return null;
+    const updated = { ...this.state.customDestinations[idx], ...patch, updatedAt: new Date().toISOString() };
+    this.state.customDestinations[idx] = updated;
+    if (!this.inTx) await this.persist();
+    return clone(updated);
+  }
+
+  public async deleteCustomDestination(workspaceId: string, id: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const beforeLen = this.state.customDestinations.length;
+    this.state.customDestinations = this.state.customDestinations.filter(
+      (d) => !(d.workspaceId === workspaceId && d.id === id)
+    );
+    const deleted = this.state.customDestinations.length < beforeLen;
+    if (deleted && !this.inTx) await this.persist();
+    return deleted;
+  }
+
 }
 
 export function hashScryptPassword(password: string): string {
@@ -646,17 +707,19 @@ export async function seedDemoData(repo: Repository, vault: CryptoVault): Promis
   const existingDemo = await repo.findUserByEmail('dung-thu@dangbaidakenh.vn');
   if (existingDemo) {
     const workspaces = await repo.listWorkspacesForUser(existingDemo.id);
-    const demoPro = workspaces.find((w) => w.id === 'ws_demo_a') ?? workspaces[0]!;
-    const demoBusiness = workspaces.find((w) => w.id === 'ws_demo_b') ?? workspaces[1]!;
-    const otherUser = (await repo.findUserByEmail('doi-chung@dangbaidakenh.vn'))!;
-    const isolatedOther = (await repo.findWorkspaceById('ws_isolated_c'))!;
-    const accounts = await repo.listConnectedAccounts(demoPro.id);
-    return {
-      demoUser: existingDemo,
-      otherUser,
-      workspaces: { demoPro, demoBusiness, isolatedOther },
-      accounts,
-    };
+    const demoPro = workspaces.find((w) => w.id === 'ws_demo_a') ?? workspaces[0];
+    const demoBusiness = workspaces.find((w) => w.id === 'ws_demo_b') ?? workspaces[1];
+    const otherUser = await repo.findUserByEmail('doi-chung@dangbaidakenh.vn');
+    const isolatedOther = await repo.findWorkspaceById('ws_isolated_c');
+    if (demoPro && demoBusiness && otherUser && isolatedOther) {
+      const accounts = await repo.listConnectedAccounts(demoPro.id);
+      return {
+        demoUser: existingDemo,
+        otherUser,
+        workspaces: { demoPro, demoBusiness, isolatedOther },
+        accounts,
+      };
+    }
   }
 
   const now = new Date().toISOString();

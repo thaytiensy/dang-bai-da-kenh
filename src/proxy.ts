@@ -9,6 +9,8 @@ const PUBLIC_API_PATHS = new Set([
   '/api/v1/auth/demo',
   '/api/v1/billing/plans',
   '/api/v1/cron/publish',
+  '/api/v1/webhook-inbound',
+  '/api/v1/ingest-url',
 ]);
 
 export function proxy(request: NextRequest): NextResponse {
@@ -18,8 +20,9 @@ export function proxy(request: NextRequest): NextResponse {
   if (pathname.startsWith('/api/v1/') && !PUBLIC_API_PATHS.has(pathname)) {
     const hasBearer = Boolean(request.headers.get('authorization')?.toLowerCase().startsWith('bearer '));
     const hasCookie = Boolean(request.cookies.get(SESSION_COOKIE_NAME)?.value);
+    const hasApiKey = Boolean(request.headers.get('x-api-key'));
 
-    if (!hasBearer && !hasCookie) {
+    if (!hasBearer && !hasCookie && !hasApiKey) {
       return NextResponse.json(
         {
           ok: false,

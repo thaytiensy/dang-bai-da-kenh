@@ -222,6 +222,7 @@ export interface Workspace {
   plan: PlanTier;
   seatLimit: number | null;
   brandProfile: BrandProfile;
+  apiKey?: string; // Khóa API nội bộ dùng cho Inbound Webhook
   createdAt: string;
   updatedAt: string;
 }
@@ -308,6 +309,8 @@ export interface Post {
   status: PostStatus;
   scheduledAt: string | null;
   timezone: string;
+  source?: string; // e.g., 'web_ingest', 'inbound_webhook', 'studio'
+  sourceUrl?: string; // URL nguồn nếu thu thập từ web
   createdAt: string;
   updatedAt: string;
 }
@@ -366,4 +369,38 @@ export interface PublishLog {
   message: string;
   sanitizedPayload: Record<string, unknown>;
   createdAt: string;
+}
+
+/**
+ * Cổng kết nối vạn năng (Universal Webhook & Custom App Connector)
+ * Cho phép đăng bài tới bất kỳ trang web hoặc ứng dụng nào trên internet
+ */
+export type WebhookAuthType = 'none' | 'bearer' | 'api_key' | 'basic_auth' | 'hmac_sha256';
+
+export type WebhookPayloadFormat =
+  | 'standard_json'
+  | 'wordpress_rest'
+  | 'telegram_format'
+  | 'discord_format'
+  | 'slack_format'
+  | 'zapier_make'
+  | 'custom_json';
+
+export interface CustomDestination {
+  id: string;
+  workspaceId: string;
+  name: string; // Tên hiển thị (ví dụ: "Blog WordPress Doanh Nghiệp", "Kênh Telegram Báo Cáo")
+  targetUrl: string; // URL trên internet (https://...)
+  httpMethod: 'POST' | 'PUT' | 'PATCH';
+  authType: WebhookAuthType;
+  authHeader?: string; // Header tùy biến, e.g. "Authorization", "X-API-Key"
+  authSecret?: string; // Khóa bí mật hoặc API Token
+  payloadFormat: WebhookPayloadFormat;
+  customHeaders?: Record<string, string>;
+  status: 'ACTIVE' | 'PAUSED' | 'FAILED';
+  createdAt: string;
+  updatedAt: string;
+  lastTestedAt?: string | null;
+  lastStatus?: number | null;
+  lastError?: string | null;
 }

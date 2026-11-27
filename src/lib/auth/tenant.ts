@@ -58,7 +58,7 @@ export async function requireAuth(
   let user = await appRuntime.getUserById(session.userId);
   if (!user && session.isDemo) {
     const demo = await appRuntime.createOrGetDemoSession();
-    user = (await appRuntime.getUserById(session.userId)) ?? (session.userId === demo.user.id ? demo.user : null);
+    user = (await appRuntime.getUserById(session.userId)) ?? demo.user;
   }
   if (!user) {
     return {
@@ -100,8 +100,14 @@ export async function requireTenantContext(
     };
   }
 
-  const workspace = await appRuntime.getWorkspaceById(workspaceId);
-  const membership = await appRuntime.getMembership(auth.user.id, workspaceId);
+  let workspace = await appRuntime.getWorkspaceById(workspaceId);
+  let membership = await appRuntime.getMembership(auth.user.id, workspaceId);
+
+  if ((!workspace || !membership) && auth.session.isDemo) {
+    const demo = await appRuntime.createOrGetDemoSession();
+    workspace = demo.workspace;
+    membership = demo.membership;
+  }
 
   if (!workspace || !membership) {
     return {

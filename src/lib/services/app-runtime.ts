@@ -24,6 +24,11 @@ import {
   type Workspace as CoreWorkspace,
   type WorkspaceMember as CoreWorkspaceMember,
   type WorkspaceRole as CoreWorkspaceRole,
+  CustomDestination,
+  UniversalWebhookAdapter,
+  type WebhookTestResult,
+  type WebhookDispatchResult,
+  type UniversalPublishPayload,
 } from '@/core/backend-index';
 import {
   DEFAULT_WATERMARK_9_16,
@@ -251,12 +256,11 @@ function resolveStoreFilePath(): string | undefined {
   if (explicitPath) {
     return explicitPath;
   }
-  if (process.env.VERCEL === '1') {
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
     return path.join(os.tmpdir(), 'dang-bai-da-kenh', 'dang-bai-da-kenh.json');
   }
   return path.join(process.cwd(), '.data', 'dang-bai-da-kenh.json');
 }
-
 function createRuntime(): RuntimeInstances {
   const filePath = resolveStoreFilePath();
   const repo = new AppRepository({ filePath });
@@ -841,65 +845,138 @@ export const appRuntime = {
 
     if (existing) {
       const coreWorkspaces = await repo.listWorkspacesForUser(existing.id);
-      const workspaces = coreWorkspaces.map(toOmniWorkspace);
-      const workspace = workspaces[0]!;
-      const member = await repo.findWorkspaceMember(workspace.id, existing.id);
-      return {
-        user: toOmniUser({ ...existing, isDemo: true }),
-        workspace,
-        workspaces,
-        membership: {
-          id: member?.id ?? `wm_demo`,
-          workspaceId: workspace.id,
-          userId: existing.id,
-          role: member?.role ?? 'OWNER',
-          email: existing.email,
-          fullName: existing.name,
-          invitedBy: null,
-          joinedAt: member?.createdAt ?? existing.createdAt,
-        },
-      };
+      if (coreWorkspaces.length > 0) {
+        const workspaces = coreWorkspaces.map(toOmniWorkspace);
+        const workspace = workspaces[0]!;
+        const member = await repo.findWorkspaceMember(workspace.id, existing.id);
+        return {
+          user: toOmniUser({ ...existing, isDemo: true }),
+          workspace,
+          workspaces,
+          membership: {
+            id: member?.id ?? `wm_demo`,
+            workspaceId: workspace.id,
+            userId: existing.id,
+            role: member?.role ?? 'OWNER',
+            email: existing.email,
+            fullName: existing.name,
+            invitedBy: null,
+            joinedAt: member?.createdAt ?? existing.createdAt,
+          },
+        };
+      }
     }
 
-    const created = await this.registerUser({
+    const DEMO_USER_ID = 'usr_demo_dakenh';
+    const DEMO_WS_ID = 'ws_demo_dakenh';
+    const now = new Date().toISOString();
+    const createdUser = existing ?? await repo.createUser({
+      id: DEMO_USER_ID,
       email: demoEmail,
-      password: crypto.randomBytes(12).toString('hex'),
-      fullName: 'Tài khoản Dùng thử',
-      workspaceName: 'Thương hiệu Mẫu',
-      brandName: 'Cửa hàng Mẫu',
-      isDemo: true,
-      planTier: 'PRO',
-      fixedUserId: 'usr_demo_dang_bai_da_kenh',
-      fixedWorkspaceId: 'ws_demo_thuong_hieu_mau',
+      name: 'Tài khoản Dùng thử',
+      passwordHash: hashScryptPassword('dung-thu-123456'),
+      createdAt: now,
+      updatedAt: now,
+    });
+    await repo.updateUserExtra(createdUser.id, { isDemo: true });
+
+    const limits = PLAN_LIMITS['PRO'];
+    const coreWs = (await repo.findWorkspaceById(DEMO_WS_ID)) ?? await repo.createWorkspace({
+      id: DEMO_WS_ID,
+      name: 'Thương hiệu Mẫu',
+      slug: 'thuong-hieu-mau',
+      ownerId: createdUser.id,
+      plan: 'PRO',
+      seatLimit: limits.maxMembersPerWorkspace,
+      brandProfile: {
+        brandName: 'Cửa hàng Mẫu',
+        watermarkUrl: null,
+        policyMode: 'strict_ecommerce',
+        defaultTone: 'soft_sell',
+        timezone: 'Asia/Ho_Chi_Minh',
+        environmentMode: 'SANDBOX',
+      } as CoreWorkspace['brandProfile'],
+      createdAt: now,
+      updatedAt: now,
     });
 
-    await this.connectAccount(created.workspace.id, {
-      channel: 'facebook',
-      authMode: 'sandbox',
-      accountName: 'Trang Facebook Mẫu (Chạy thử)',
-      accountHandle: '@trangmau',
-    });
-    await this.connectAccount(created.workspace.id, {
-      channel: 'tiktok',
-      authMode: 'sandbox',
-      accountName: 'Kênh TikTok Mẫu (Chạy thử)',
-      accountHandle: '@tiktokmau',
+    const coreMember = (await repo.findWorkspaceMember(DEMO_WS_ID, createdUser.id)) ?? await repo.addWorkspaceMember({
+      id: 'wm_demo',
+      workspaceId: DEMO_WS_ID,
+      userId: createdUser.id,
+      role: 'OWNER',
+      createdAt: now,
     });
 
-    await this.createPost(created.workspace.id, created.user.id, {
-      title: 'Ra mắt bộ sưu tập Thu Đông — Trải nghiệm đăng bài đa kênh',
-      sourceContent:
-        'Khám phá quy trình lên nội dung một lần và điều chỉnh giọng văn tự nhiên cho Facebook, TikTok, YouTube, Zalo, Instagram và Threads ngay trong một xưởng nội dung.',
-      tone: 'soft_sell',
-      policyMode: 'strict_ecommerce',
-      mediaAssetIds: [],
-      mediaUrls: [],
-      channels: ['facebook', 'tiktok'],
-      timezone: 'Asia/Ho_Chi_Minh',
+    const periodStart = new Date();
+    periodStart.setUTCDate(1);
+    periodStart.setUTCHours(0, 0, 0, 0);
+    const periodEnd = new Date(periodStart);
+    periodEnd.setUTCMonth(periodEnd.getUTCMonth() + 1);
+
+    await repo.upsertSubscription({
+      id: 'sub_demo',
+      workspaceId: DEMO_WS_ID,
+      plan: 'PRO',
+      status: 'ACTIVE',
+      seatLimit: limits.maxMembersPerWorkspace,
+      approvalWorkflow: limits.approvalWorkflow,
+      webhookUrl: null,
+      currentPeriodStart: periodStart.toISOString(),
+      currentPeriodEnd: periodEnd.toISOString(),
+      createdAt: now,
+      updatedAt: now,
     });
 
-    const workspaces = await this.listWorkspacesForUser(created.user.id);
-    return { ...created, workspaces };
+    const existingAccounts = await repo.listConnectedAccounts(DEMO_WS_ID);
+    if (!existingAccounts.some((a) => a.channel === 'facebook' && a.status !== 'REVOKED')) {
+      await this.connectAccount(DEMO_WS_ID, {
+        channel: 'facebook',
+        authMode: 'sandbox',
+        accountName: 'Trang Facebook Mẫu (Chạy thử)',
+        accountHandle: '@trangmau',
+      });
+    }
+    if (!existingAccounts.some((a) => a.channel === 'tiktok' && a.status !== 'REVOKED')) {
+      await this.connectAccount(DEMO_WS_ID, {
+        channel: 'tiktok',
+        authMode: 'sandbox',
+        accountName: 'Kênh TikTok Mẫu (Chạy thử)',
+        accountHandle: '@tiktokmau',
+      });
+    }
+
+    const existingPosts = await repo.listPosts(DEMO_WS_ID);
+    if (existingPosts.length === 0) {
+      await this.createPost(DEMO_WS_ID, createdUser.id, {
+        title: 'Ra mắt bộ sưu tập Thu Đông — Trải nghiệm đăng bài đa kênh',
+        sourceContent:
+          'Khám phá quy trình lên nội dung một lần và điều chỉnh giọng văn tự nhiên cho Facebook, TikTok, YouTube, Zalo, Instagram và Threads ngay trong một xưởng nội dung.',
+        tone: 'soft_sell',
+        policyMode: 'strict_ecommerce',
+        mediaAssetIds: [],
+        mediaUrls: [],
+        channels: ['facebook', 'tiktok'],
+        timezone: 'Asia/Ho_Chi_Minh',
+      });
+    }
+
+    const workspaces = await this.listWorkspacesForUser(createdUser.id);
+    return {
+      user: toOmniUser({ ...createdUser, isDemo: true }),
+      workspace: toOmniWorkspace(coreWs),
+      membership: {
+        id: coreMember.id,
+        workspaceId: DEMO_WS_ID,
+        userId: createdUser.id,
+        role: coreMember.role,
+        email: createdUser.email,
+        fullName: createdUser.name,
+        invitedBy: null,
+        joinedAt: coreMember.createdAt,
+      },
+      workspaces,
+    };
   },
 
   async getUserById(userId: string): Promise<User | null> {
@@ -2267,6 +2344,80 @@ export const appRuntime = {
       failed: res.failedTerminal,
       jobs,
     };
+  },
+
+  async listCustomDestinations(workspaceId: string): Promise<CustomDestination[]> {
+    const { repo } = getRuntime();
+    return repo.listCustomDestinations(workspaceId);
+  },
+
+  async createCustomDestination(
+    workspaceId: string,
+    input: Omit<CustomDestination, "id" | "workspaceId" | "createdAt" | "updatedAt">
+  ): Promise<CustomDestination> {
+    const { repo } = getRuntime();
+    const now = new Date().toISOString();
+    const dest: CustomDestination = {
+      ...input,
+      id: `dest_${crypto.randomUUID()}`,
+      workspaceId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return repo.createCustomDestination(dest);
+  },
+
+  async updateCustomDestination(
+    workspaceId: string,
+    id: string,
+    patch: Partial<CustomDestination>
+  ): Promise<CustomDestination | null> {
+    const { repo } = getRuntime();
+    return repo.updateCustomDestination(workspaceId, id, patch);
+  },
+
+  async deleteCustomDestination(workspaceId: string, id: string): Promise<boolean> {
+    const { repo } = getRuntime();
+    return repo.deleteCustomDestination(workspaceId, id);
+  },
+
+  async testCustomDestination(
+    workspaceId: string,
+    id: string
+  ): Promise<WebhookTestResult> {
+    const { repo } = getRuntime();
+    const dest = await repo.findCustomDestinationById(workspaceId, id);
+    if (!dest) {
+      throw new StoreError(404, "DESTINATION_NOT_FOUND", "Không tìm thấy đích đến.");
+    }
+    const adapter = new UniversalWebhookAdapter();
+    const result = await adapter.testConnection(dest);
+    await repo.updateCustomDestination(workspaceId, id, {
+      lastTestedAt: new Date().toISOString(),
+      lastStatus: result.httpStatus,
+      lastError: result.ok ? null : result.message,
+    });
+    return result;
+  },
+
+  async publishToCustomDestination(
+    workspaceId: string,
+    destinationId: string,
+    payload: UniversalPublishPayload
+  ): Promise<WebhookDispatchResult> {
+    const { repo } = getRuntime();
+    const dest = await repo.findCustomDestinationById(workspaceId, destinationId);
+    if (!dest) {
+      throw new StoreError(404, "DESTINATION_NOT_FOUND", "Không tìm thấy đích đến.");
+    }
+    const adapter = new UniversalWebhookAdapter();
+    const result = await adapter.publishToDestination(payload, dest);
+    await repo.updateCustomDestination(workspaceId, destinationId, {
+      lastTestedAt: new Date().toISOString(),
+      lastStatus: result.httpStatus,
+      lastError: result.ok ? null : result.errorMessage,
+    });
+    return result;
   },
 };
 

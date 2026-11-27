@@ -7,8 +7,10 @@ import { ZaloAdapter, isWithinZaloBroadcastWindowUtc7 } from './zalo.adapter';
 import { InstagramAdapter } from './instagram.adapter';
 import { ThreadsAdapter } from './threads.adapter';
 import { MockChannelAdapter } from './mock.adapter';
+import { UniversalWebhookAdapter } from './universal-webhook.adapter';
 
 export * from './types';
+export * from './universal-webhook.adapter';
 export { MockChannelAdapter } from './mock.adapter';
 export { FacebookAdapter } from './facebook.adapter';
 export { TikTokAdapter } from './tiktok.adapter';
@@ -16,6 +18,7 @@ export { YouTubeAdapter } from './youtube.adapter';
 export { ZaloAdapter, isWithinZaloBroadcastWindowUtc7 } from './zalo.adapter';
 export { InstagramAdapter } from './instagram.adapter';
 export { ThreadsAdapter } from './threads.adapter';
+export { UniversalWebhookAdapter } from './universal-webhook.adapter';
 
 export type AdapterMap = Record<ChannelId, ChannelAdapter>;
 

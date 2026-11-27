@@ -168,7 +168,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   const defaultCta =
     'Nhấn vào giỏ hàng bên dưới để chọn phân loại và áp mã ưu đãi hôm nay.';
 
-  const [editingPostId, setEditingPostId] = useState<string | null>(activePost?.id ?? null);
+  const [editingPostId, setEditingPostId] = useState<string | null>(activePost?.id && activePost.id !== '#' && !activePost.id.startsWith('mock') ? activePost.id : null);
   const [masterTitle, setMasterTitle] = useState(defaultTitle);
   const [masterContent, setMasterContent] = useState(defaultBody);
   const [cta, setCta] = useState(defaultCta);
@@ -208,7 +208,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     const nextTone = activePost?.tone ?? 'soft_sell';
     const nextPolicy = activePost?.policyMode ?? 'strict_ecommerce';
 
-    setEditingPostId(activePost?.id ?? null);
+    setEditingPostId(activePost?.id && activePost.id !== '#' && !activePost.id.startsWith('mock') ? activePost.id : null);
     setMasterTitle(nextTitle);
     setMasterContent(nextBody);
     setCta(defaultCta);
