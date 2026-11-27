@@ -10,16 +10,17 @@ const globalForSecret = globalThis as unknown as {
   __dangBaiDevSessionSecret?: string;
 };
 
-function getSessionSecret(): string {
-  const envSecret = process.env.SESSION_SECRET?.trim();
+export function getSessionSecret(): string {
+  const envSecret =
+    process.env.SESSION_SECRET?.trim() || process.env.AUTH_SESSION_SECRET?.trim();
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.VERCEL === '1' || process.env.REQUIRE_STRICT_ENV === '1') {
     throw new Error('Thiếu biến môi trường SESSION_SECRET (tối thiểu 16 ký tự).');
   }
   if (!globalForSecret.__dangBaiDevSessionSecret) {
-    globalForSecret.__dangBaiDevSessionSecret = 'dang-bai-da-kenh-dev-session-secret-thay-doi-ngay';
+    globalForSecret.__dangBaiDevSessionSecret = crypto.randomBytes(32).toString('hex');
   }
   return globalForSecret.__dangBaiDevSessionSecret;
 }
@@ -114,13 +115,15 @@ export function setSessionCookies<T>(
   token: string,
   workspaceId: string
 ): NextResponse<T> {
-  const isProd = process.env.NODE_ENV === 'production';
+  const isHttps =
+    Boolean(process.env.NEXT_PUBLIC_APP_URL?.startsWith('https://')) ||
+    process.env.VERCEL === '1';
   const maxAge = Math.floor(SESSION_TTL_MS / 1000);
 
   response.cookies.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: isProd,
+    secure: isHttps,
     path: '/',
     maxAge,
   });
@@ -128,7 +131,7 @@ export function setSessionCookies<T>(
   response.cookies.set(ACTIVE_WORKSPACE_COOKIE_NAME, workspaceId, {
     httpOnly: false,
     sameSite: 'lax',
-    secure: isProd,
+    secure: isHttps,
     path: '/',
     maxAge,
   });

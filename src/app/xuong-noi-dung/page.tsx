@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import ManHinhXuongNoiDung from '@/components/ManHinhXuongNoiDung';
+import { WorkspaceRuntimeShell } from '@/components/WorkspaceRuntimeShell';
 
 export const metadata: Metadata = {
   title: 'Xưởng nội dung — Đăng Bài Đa Kênh',
@@ -7,5 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function TrangXuongNoiDung() {
-  return <ManHinhXuongNoiDung />;
+  return <WorkspaceRuntimeShell section="studio" />;
 }

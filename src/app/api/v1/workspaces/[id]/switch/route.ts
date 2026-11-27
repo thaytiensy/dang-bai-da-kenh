@@ -8,7 +8,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
     const { id } = await context.params;
-    const tenant = requireTenantContext(request, { workspaceIdOverride: id });
+    const tenant = await requireTenantContext(request, { workspaceIdOverride: id });
     if (!tenant.ok) return tenant.response;
 
     const session = createSessionPayload({

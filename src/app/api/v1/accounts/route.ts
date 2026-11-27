@@ -1,15 +1,15 @@
 import { NextRequest } from 'next/server';
 import { handleRouteError, requireTenantContext } from '@/lib/auth/tenant';
 import { fail, fromZodError, ok } from '@/lib/http/response';
-import { fallbackStore } from '@/lib/services/fallback-store';
+import { appRuntime } from '@/lib/services/app-runtime';
 import { connectAccountSchema } from '@/lib/validation/schemas';
 
 export async function GET(request: NextRequest) {
   try {
-    const tenant = requireTenantContext(request);
+    const tenant = await requireTenantContext(request);
     if (!tenant.ok) return tenant.response;
 
-    const accounts = fallbackStore.listAccounts(tenant.ctx.workspace.id);
+    const accounts = await appRuntime.listAccounts(tenant.ctx.workspace.id);
     return ok({ accounts }, { workspaceId: tenant.ctx.workspace.id });
   } catch (error) {
     return handleRouteError(error);
@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const tenant = requireTenantContext(request, { minRole: 'EDITOR' });
+    const tenant = await requireTenantContext(request, { minRole: 'EDITOR' });
     if (!tenant.ok) return tenant.response;
 
     const body = await request.json().catch(() => null);
@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
       return fromZodError(parsed.error, { workspaceId: tenant.ctx.workspace.id });
     }
 
-    const account = fallbackStore.connectAccount(tenant.ctx.workspace.id, parsed.data);
+    const account = await appRuntime.connectAccount(tenant.ctx.workspace.id, parsed.data);
     return ok({ account }, { status: 201, workspaceId: tenant.ctx.workspace.id });
   } catch (error) {
     return handleRouteError(error);
@@ -36,7 +36,7 @@ export async function POST(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const tenant = requireTenantContext(request, { minRole: 'ADMIN' });
+    const tenant = await requireTenantContext(request, { minRole: 'ADMIN' });
     if (!tenant.ok) return tenant.response;
 
     const accountId = request.nextUrl.searchParams.get('accountId')?.trim();
@@ -46,7 +46,7 @@ export async function DELETE(request: NextRequest) {
       });
     }
 
-    fallbackStore.disconnectAccount(tenant.ctx.workspace.id, accountId);
+    await appRuntime.disconnectAccount(tenant.ctx.workspace.id, accountId);
     return ok({ disconnected: true, accountId }, { workspaceId: tenant.ctx.workspace.id });
   } catch (error) {
     return handleRouteError(error);

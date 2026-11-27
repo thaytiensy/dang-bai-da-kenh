@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { createSessionPayload, setSessionCookies, signSessionToken } from '@/lib/auth/session';
 import { handleRouteError } from '@/lib/auth/tenant';
 import { ok, fromZodError } from '@/lib/http/response';
-import { fallbackStore } from '@/lib/services/fallback-store';
+import { appRuntime } from '@/lib/services/app-runtime';
 import { registerSchema } from '@/lib/validation/schemas';
 
 export async function POST(request: NextRequest) {
@@ -13,14 +13,14 @@ export async function POST(request: NextRequest) {
       return fromZodError(parsed.error);
     }
 
-    const { user, workspace, membership } = fallbackStore.registerUser(parsed.data);
+    const { user, workspace, membership } = await appRuntime.registerUser(parsed.data);
     const session = createSessionPayload({
       userId: user.id,
       activeWorkspaceId: workspace.id,
       isDemo: false,
     });
     const token = signSessionToken(session);
-    const quota = fallbackStore.getUsageQuota(workspace.id);
+    const quota = await appRuntime.getUsageQuota(workspace.id);
 
     const response = ok(
       {

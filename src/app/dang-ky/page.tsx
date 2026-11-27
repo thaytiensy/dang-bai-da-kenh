@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import ManHinhDangKy from '@/components/ManHinhDangKy';
+import { AuthView } from '@/components/ui/auth/AuthView';
 
 export const metadata: Metadata = {
   title: 'Đăng ký — Đăng Bài Đa Kênh',
@@ -7,5 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function TrangDangKy() {
-  return <ManHinhDangKy />;
+  return <AuthView initialMode="register" />;
 }

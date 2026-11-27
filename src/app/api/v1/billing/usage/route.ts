@@ -4,7 +4,7 @@ import { ok } from '@/lib/http/response';
 
 export async function GET(request: NextRequest) {
   try {
-    const tenant = requireTenantContext(request);
+    const tenant = await requireTenantContext(request);
     if (!tenant.ok) return tenant.response;
 
     return ok(

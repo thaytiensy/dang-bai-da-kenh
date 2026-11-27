@@ -1,11 +1,11 @@
 import type { Metadata } from 'next';
-import ManHinhKetNoiKenh from '@/components/ManHinhKetNoiKenh';
+import { WorkspaceRuntimeShell } from '@/components/WorkspaceRuntimeShell';
 
 export const metadata: Metadata = {
   title: 'Kết nối kênh — Đăng Bài Đa Kênh',
-  description: 'Quản lý kết nối các kênh Facebook, TikTok, YouTube, Zalo, Instagram và Threads.',
+  description: 'Quản lý kết nối 6 kênh theo không gian làm việc (Thử nghiệm hoặc Thực tế).',
 };
 
 export default function TrangKetNoiKenh() {
-  return <ManHinhKetNoiKenh />;
+  return <WorkspaceRuntimeShell section="channels" />;
 }

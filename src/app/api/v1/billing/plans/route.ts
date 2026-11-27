@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { handleRouteError, requireTenantContext } from '@/lib/auth/tenant';
 import { SUBSCRIPTION_PLANS } from '@/lib/constants/plans';
 import { fromZodError, ok } from '@/lib/http/response';
-import { fallbackStore } from '@/lib/services/fallback-store';
+import { appRuntime } from '@/lib/services/app-runtime';
 import { upgradePlanSchema } from '@/lib/validation/schemas';
 
 export async function GET() {
@@ -13,7 +13,7 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const tenant = requireTenantContext(request, { minRole: 'OWNER' });
+    const tenant = await requireTenantContext(request, { minRole: 'OWNER' });
     if (!tenant.ok) return tenant.response;
 
     const body = await request.json().catch(() => null);
@@ -22,11 +22,11 @@ export async function POST(request: NextRequest) {
       return fromZodError(parsed.error, { workspaceId: tenant.ctx.workspace.id });
     }
 
-    const workspace = fallbackStore.upgradeWorkspacePlan(
+    const workspace = await appRuntime.upgradeWorkspacePlan(
       tenant.ctx.workspace.id,
       parsed.data.planTier
     );
-    const quota = fallbackStore.getUsageQuota(workspace.id);
+    const quota = await appRuntime.getUsageQuota(workspace.id);
 
     return ok(
       {

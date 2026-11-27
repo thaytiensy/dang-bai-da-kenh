@@ -50,6 +50,7 @@ export const updateWorkspaceSchema = z.object({
   defaultPolicyMode: policyModeSchema.optional(),
   defaultTone: toneIdSchema.optional(),
   timezone: z.string().trim().min(2).max(60).optional(),
+  environmentMode: z.enum(['SANDBOX', 'LIVE']).optional(),
 });
 
 export const switchWorkspaceSchema = z.object({
@@ -77,6 +78,7 @@ export const connectAccountSchema = z.object({
   accountName: z.string().trim().min(2, 'Tên tài khoản tối thiểu 2 ký tự').max(100),
   accountHandle: z.string().trim().max(100).optional(),
   externalAccountId: z.string().trim().min(2).max(120).optional(),
+  replaceExistingChannel: z.boolean().optional(),
 });
 
 export const oauthStartQuerySchema = z.object({
@@ -151,4 +153,5 @@ export const schedulePostSchema = z.object({
   scheduledAt: z.string().datetime('Thời gian hẹn lịch không hợp lệ').optional(),
   publishNow: z.boolean().default(false),
   idempotencyKey: z.string().trim().min(4).max(128).optional(),
+  alignToGoldenHour: z.boolean().optional(),
 });

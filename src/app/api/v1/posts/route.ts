@@ -1,15 +1,15 @@
 import { NextRequest } from 'next/server';
 import { handleRouteError, requireTenantContext } from '@/lib/auth/tenant';
 import { fromZodError, ok } from '@/lib/http/response';
-import { fallbackStore } from '@/lib/services/fallback-store';
+import { appRuntime } from '@/lib/services/app-runtime';
 import { createPostSchema } from '@/lib/validation/schemas';
 
 export async function GET(request: NextRequest) {
   try {
-    const tenant = requireTenantContext(request);
+    const tenant = await requireTenantContext(request);
     if (!tenant.ok) return tenant.response;
 
-    const posts = fallbackStore.listPosts(tenant.ctx.workspace.id);
+    const posts = await appRuntime.listPosts(tenant.ctx.workspace.id);
     return ok(
       { posts },
       {
@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const tenant = requireTenantContext(request, { minRole: 'EDITOR' });
+    const tenant = await requireTenantContext(request, { minRole: 'EDITOR' });
     if (!tenant.ok) return tenant.response;
 
     const body = await request.json().catch(() => null);
@@ -33,7 +33,7 @@ export async function POST(request: NextRequest) {
       return fromZodError(parsed.error, { workspaceId: tenant.ctx.workspace.id });
     }
 
-    const post = fallbackStore.createPost(
+    const post = await appRuntime.createPost(
       tenant.ctx.workspace.id,
       tenant.ctx.user.id,
       parsed.data

@@ -1,0 +1,593 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Copy, Download, FileCode2, FileText, Loader2, X } from 'lucide-react';
+import type {
+  ChannelId,
+  ChannelValidationResult,
+  ChannelVariant,
+  MediaAsset,
+  PolicyMode,
+  ToneId,
+  Workspace,
+} from '@/types/saas';
+import type { MasterPost } from '@/types/omni';
+import type { QuickPostPackOutput } from '@/core/export/quick-post-pack';
+import { MEDIA_PRESETS } from '@/data/mockSaasData';
+import {
+  applyAllSafeReplacements,
+  applySingleReplacement,
+  scanPolicyViolations,
+} from '@/utils/policyGuard';
+import {
+  TONE_LABELS,
+  generateSixChannelVariants,
+  validateChannelVariant,
+} from '@/utils/channelRules';
+import {
+  buildQuickPostPack,
+  downloadQuickPostPack,
+} from '@/utils/quickPostPack';
+import { StudioEditorPane } from './StudioEditorPane';
+import { LivePreviewPane } from './LivePreviewPane';
+
+const ALL_CHANNELS: ChannelId[] = [
+  'facebook',
+  'tiktok',
+  'youtube',
+  'instagram',
+  'threads',
+  'zalo',
+];
+
+export interface StudioDraftPayload {
+  postId: string | null;
+  title: string;
+  sourceContent: string;
+  cta: string;
+  tone: ToneId;
+  policyMode: PolicyMode;
+  media: MediaAsset | null;
+  variants: Record<ChannelId, ChannelVariant>;
+}
+
+interface ContentStudioViewProps {
+  workspace: Workspace;
+  activePost?: MasterPost | null;
+  onOptimizeWithAi: (
+    payload: StudioDraftPayload
+  ) => Promise<{ post: MasterPost } | null>;
+  onPresignMedia: (file: File, cropMode: MediaAsset['cropMode']) => Promise<{ assetId: string; publicUrl: string } | null>;
+  onSchedulePost: (
+    payload: StudioDraftPayload,
+    dateStr: string,
+    timeStr: string
+  ) => Promise<boolean>;
+  onPublishNow: (payload: StudioDraftPayload) => Promise<boolean>;
+  onFetchQuickPack: (
+    payload: StudioDraftPayload
+  ) => Promise<QuickPostPackOutput | null>;
+  onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
+}
+
+function triggerFileDownload(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
+
+function mapOmniVariantsToUi(
+  post: MasterPost,
+  workspace: Workspace,
+  fallbackBase: Record<ChannelId, ChannelVariant>
+): Record<ChannelId, ChannelVariant> {
+  const next = { ...fallbackBase };
+  for (const ch of ALL_CHANNELS) {
+    const serverVar = post.variants[ch];
+    if (serverVar) {
+      next[ch] = {
+        ...fallbackBase[ch],
+        enabled: serverVar.enabled,
+        title: serverVar.title ?? fallbackBase[ch].title,
+        content: serverVar.caption,
+        firstComment: serverVar.firstComment ?? fallbackBase[ch].firstComment,
+        hashtags: serverVar.hashtags.length ? serverVar.hashtags : fallbackBase[ch].hashtags,
+        threadsParts: serverVar.threadParts ?? fallbackBase[ch].threadsParts,
+      };
+    } else {
+      next[ch] = {
+        ...fallbackBase[ch],
+        enabled: false,
+      };
+    }
+  }
+  return next;
+}
+
+export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
+  workspace,
+  activePost,
+  onOptimizeWithAi,
+  onPresignMedia,
+  onSchedulePost,
+  onPublishNow,
+  onFetchQuickPack,
+  onToast,
+}) => {
+  const defaultTitle =
+    activePost?.title ||
+    `${workspace.brandProfile.tiktokShopProductTitle} — Dịu nhẹ chuẩn hằng ngày`;
+  const defaultBody =
+    activePost?.sourceContent ||
+    `Trải nghiệm thực tế dòng sản phẩm ${workspace.brandProfile.tiktokShopProductTitle} với kết cấu thấm nhanh, hỗ trợ cải thiện độ ẩm và cảm giác dễ chịu suốt ngày dài.\n\nPhù hợp cho người mới bắt đầu chu trình chăm sóc tối giản. Cam kết chính hãng từ ${workspace.brandProfile.shopName}.`;
+  const defaultCta =
+    'Nhấn vào giỏ hàng bên dưới để chọn phân loại và áp mã ưu đãi hôm nay.';
+
+  const [editingPostId, setEditingPostId] = useState<string | null>(activePost?.id ?? null);
+  const [masterTitle, setMasterTitle] = useState(defaultTitle);
+  const [masterContent, setMasterContent] = useState(defaultBody);
+  const [cta, setCta] = useState(defaultCta);
+  const [policyMode, setPolicyMode] = useState<PolicyMode>(
+    activePost?.policyMode ?? 'strict_ecommerce'
+  );
+  const [tone, setTone] = useState<ToneId>(activePost?.tone ?? 'soft_sell');
+  const [media, setMedia] = useState<MediaAsset | null>({ ...MEDIA_PRESETS[0] });
+  const [activeChannel, setActiveChannel] = useState<ChannelId>('tiktok');
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [quickPackModalOpen, setQuickPackModalOpen] = useState(false);
+  const [quickPackLoading, setQuickPackLoading] = useState(false);
+  const [serverQuickPack, setServerQuickPack] = useState<QuickPostPackOutput | null>(null);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+
+  const [variants, setVariants] = useState<Record<ChannelId, ChannelVariant>>(() => {
+    const base = generateSixChannelVariants({
+      masterTitle: defaultTitle,
+      masterContent: defaultBody,
+      cta: defaultCta,
+      tone: activePost?.tone ?? 'soft_sell',
+      policyMode: activePost?.policyMode ?? 'strict_ecommerce',
+      brand: workspace.brandProfile,
+    });
+    return activePost ? mapOmniVariantsToUi(activePost, workspace, base) : base;
+  });
+
+  useEffect(() => {
+    const nextTitle =
+      activePost?.title ||
+      `${workspace.brandProfile.tiktokShopProductTitle} — Dịu nhẹ chuẩn hằng ngày`;
+    const nextBody =
+      activePost?.sourceContent ||
+      `Trải nghiệm thực tế dòng sản phẩm ${workspace.brandProfile.tiktokShopProductTitle} với kết cấu gọn nhẹ, hỗ trợ cải thiện trải nghiệm hằng ngày.\n\nPhù hợp cho khách hàng của ${workspace.brandProfile.shopName}.`;
+    const nextTone = activePost?.tone ?? 'soft_sell';
+    const nextPolicy = activePost?.policyMode ?? 'strict_ecommerce';
+
+    setEditingPostId(activePost?.id ?? null);
+    setMasterTitle(nextTitle);
+    setMasterContent(nextBody);
+    setCta(defaultCta);
+    setTone(nextTone);
+    setPolicyMode(nextPolicy);
+
+    const base = generateSixChannelVariants({
+      masterTitle: nextTitle,
+      masterContent: nextBody,
+      cta: defaultCta,
+      tone: nextTone,
+      policyMode: nextPolicy,
+      brand: workspace.brandProfile,
+    });
+    setVariants(activePost ? mapOmniVariantsToUi(activePost, workspace, base) : base);
+    if (activePost?.mediaUrls?.length) {
+      const savedUrl = activePost.mediaUrls[0]!;
+      const savedId = activePost.mediaAssetIds?.[0] || `tep-${activePost.id.slice(0, 8)}`;
+      setMedia((prev) => {
+        if (prev && prev.id === savedId && prev.url === savedUrl) {
+          return prev;
+        }
+        const isVid = /\.(mp4|mov|webm)(\?|$)/i.test(savedUrl);
+        return {
+          id: savedId,
+          name: savedUrl.split('/').pop()?.split('?')[0] || 'Tệp phương tiện đã lưu',
+          kind: isVid ? 'video' : 'image',
+          url: savedUrl,
+          width: 1080,
+          height: 1920,
+          durationSec: isVid ? 35 : undefined,
+          aspectLabel: '9:16',
+          cropMode: 'smart_focus',
+          manualFocusX: 50,
+          manualFocusY: 50,
+          coverApplied: true,
+          watermarkApplied: true,
+        };
+      });
+    }
+  }, [workspace.id, activePost?.id]);
+
+  const masterViolations = useMemo(
+    () => scanPolicyViolations(`${masterTitle}\n${masterContent}\n${cta}`, policyMode),
+    [masterTitle, masterContent, cta, policyMode]
+  );
+
+  const validations = useMemo(() => {
+    const result = {} as Record<ChannelId, ChannelValidationResult>;
+    for (const ch of ALL_CHANNELS) {
+      result[ch] = validateChannelVariant(variants[ch], media, policyMode);
+    }
+    return result;
+  }, [variants, media, policyMode]);
+
+  const hasAnyBlocking = useMemo(
+    () =>
+      masterViolations.some((v) => v.severity === 'blocking') ||
+      ALL_CHANNELS.some(
+        (ch) => variants[ch].enabled && validations[ch].severity === 'blocking'
+      ),
+    [masterViolations, variants, validations]
+  );
+
+  const currentPayload = (): StudioDraftPayload => ({
+    postId: editingPostId,
+    title: masterTitle,
+    sourceContent: masterContent,
+    cta,
+    tone,
+    policyMode,
+    media,
+    variants,
+  });
+
+  const handleSelectMediaWithPresign = (nextMedia: MediaAsset | null) => {
+    setMedia(nextMedia);
+  };
+
+  const handleUploadLocalFile = async (file: File) => {
+    const isVideo = file.type.startsWith('video/');
+    const objectUrl = URL.createObjectURL(file);
+    const cropMode = media?.cropMode ?? 'smart_focus';
+
+    setMediaUploading(true);
+    try {
+      const presigned = await onPresignMedia(file, cropMode);
+      if (!presigned) {
+        URL.revokeObjectURL(objectUrl);
+        onToast('Không thể tải tệp lên máy chủ lưu trữ. Vui lòng thử lại.', 'error');
+        return;
+      }
+      setMedia({
+        id: presigned.assetId,
+        name: file.name,
+        kind: isVideo ? 'video' : 'image',
+        url: presigned.publicUrl,
+        previewUrl: objectUrl,
+        width: 1080,
+        height: 1920,
+        durationSec: isVideo ? 35 : undefined,
+        aspectLabel: '9:16',
+        cropMode,
+        manualFocusX: 50,
+        manualFocusY: 50,
+        coverApplied: true,
+        watermarkApplied: true,
+      });
+      onToast(
+        `Đã cấp mã lưu trữ cho "${file.name}" và áp Lưới Vùng An Toàn 9:16 (860×1180).`,
+        'success'
+      );
+    } finally {
+      setMediaUploading(false);
+    }
+  };
+
+  const handleGenerateAiVariants = async () => {
+    setAiGenerating(true);
+    try {
+      const res = await onOptimizeWithAi(currentPayload());
+      if (res?.post) {
+        setEditingPostId(res.post.id);
+        const mapped = mapOmniVariantsToUi(res.post, workspace, variants);
+        setVariants(mapped);
+        onToast(
+          `AI 3 lớp đã tối ưu nội dung theo giọng văn "${TONE_LABELS[tone].name}" cho ${workspace.brandProfile.shopName}.`,
+          'success'
+        );
+      } else {
+        const next = generateSixChannelVariants({
+          masterTitle,
+          masterContent,
+          cta,
+          tone,
+          policyMode,
+          brand: workspace.brandProfile,
+          existing: variants,
+        });
+        setVariants(next);
+      }
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const handleFixSingleViolation = (term: string, replacement: string) => {
+    setMasterTitle((t) => applySingleReplacement(t, term, replacement));
+    setMasterContent((c) => applySingleReplacement(c, term, replacement));
+    setCta((c) => applySingleReplacement(c, term, replacement));
+    setVariants((prev) => {
+      const next = { ...prev };
+      for (const ch of ALL_CHANNELS) {
+        next[ch] = {
+          ...prev[ch],
+          title: applySingleReplacement(prev[ch].title, term, replacement),
+          content: applySingleReplacement(prev[ch].content, term, replacement),
+          firstComment: applySingleReplacement(prev[ch].firstComment, term, replacement),
+        };
+      }
+      return next;
+    });
+    onToast(`Đã thay "${term}" → "${replacement}" an toàn.`, 'success');
+  };
+
+  const handleFixAllViolations = () => {
+    setMasterTitle((t) => applyAllSafeReplacements(t, masterViolations));
+    setMasterContent((c) => applyAllSafeReplacements(c, masterViolations));
+    setCta((c) => applyAllSafeReplacements(c, masterViolations));
+    setVariants((prev) => {
+      const next = { ...prev };
+      for (const ch of ALL_CHANNELS) {
+        const chViolations = scanPolicyViolations(
+          `${prev[ch].title}\n${prev[ch].content}\n${prev[ch].firstComment}`,
+          policyMode
+        );
+        next[ch] = {
+          ...prev[ch],
+          title: applyAllSafeReplacements(prev[ch].title, chViolations),
+          content: applyAllSafeReplacements(prev[ch].content, chViolations),
+          firstComment: applyAllSafeReplacements(prev[ch].firstComment, chViolations),
+        };
+      }
+      return next;
+    });
+    onToast('Đã làm sạch toàn bộ từ khóa vi phạm trên Nội dung Gốc và 6 kênh.', 'success');
+  };
+
+  const handleUpdateMediaSettings = (patch: Partial<MediaAsset>) => {
+    setMedia((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const handleUpdateVariant = (
+    channel: ChannelId,
+    patch: Partial<ChannelVariant>
+  ) => {
+    setVariants((prev) => ({
+      ...prev,
+      [channel]: { ...prev[channel], ...patch },
+    }));
+  };
+
+  const handleScheduleGoldenHour = async (dateStr: string, timeStr: string) => {
+    setPublishing(true);
+    try {
+      await onSchedulePost(currentPayload(), dateStr, timeStr);
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handlePublishSandboxNow = async () => {
+    setPublishing(true);
+    try {
+      await onPublishNow(currentPayload());
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleOpenQuickPack = async () => {
+    setQuickPackModalOpen(true);
+    setQuickPackLoading(true);
+    try {
+      const pack = await onFetchQuickPack(currentPayload());
+      setServerQuickPack(pack);
+    } finally {
+      setQuickPackLoading(false);
+    }
+  };
+
+  const quickPackItems = useMemo(
+    () => buildQuickPostPack(workspace, variants, media),
+    [workspace, variants, media]
+  );
+
+  return (
+    <>
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div className="xl:col-span-6">
+          <StudioEditorPane
+            workspace={workspace}
+            masterTitle={masterTitle}
+            masterContent={masterContent}
+            cta={cta}
+            policyMode={policyMode}
+            tone={tone}
+            media={media}
+            activeChannel={activeChannel}
+            variants={variants}
+            masterViolations={masterViolations}
+            validations={validations}
+            hasAnyBlocking={hasAnyBlocking}
+            aiGenerating={aiGenerating}
+            publishing={publishing}
+            mediaUploading={mediaUploading}
+            onChangeMasterTitle={setMasterTitle}
+            onChangeMasterContent={setMasterContent}
+            onChangeCta={setCta}
+            onChangePolicyMode={setPolicyMode}
+            onChangeTone={setTone}
+            onSelectMedia={handleSelectMediaWithPresign}
+            onUploadLocalFile={(file) => void handleUploadLocalFile(file)}
+            onUpdateMediaSettings={handleUpdateMediaSettings}
+            onUpdateVariant={handleUpdateVariant}
+            onGenerateAiVariants={() => void handleGenerateAiVariants()}
+            onFixSingleViolation={handleFixSingleViolation}
+            onFixAllViolations={handleFixAllViolations}
+            onDownloadQuickPack={() => void handleOpenQuickPack()}
+            onScheduleGoldenHour={(d, t) => void handleScheduleGoldenHour(d, t)}
+            onPublishSandboxNow={() => void handlePublishSandboxNow()}
+          />
+        </div>
+
+        <div className="xl:col-span-6">
+          <LivePreviewPane
+            workspace={workspace}
+            activeChannel={activeChannel}
+            variants={variants}
+            validations={validations}
+            media={media}
+            hasAnyBlocking={hasAnyBlocking}
+            onSelectChannel={setActiveChannel}
+          />
+        </div>
+      </div>
+
+      {/* Hộp thoại Gói Đăng Nhanh */}
+      {quickPackModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quick-pack-title"
+        >
+          <div className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+              <div>
+                <h3 id="quick-pack-title" className="text-sm sm:text-base font-bold text-slate-900">
+                  Gói Đăng Nhanh — Kênh đăng thủ công & Bộ Xuất Đa Định Dạng
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Dành cho Nhóm Facebook, Trang Facebook Cá nhân, Zalo Cá nhân và dự phòng TikTok Shop
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickPackModalOpen(false)}
+                aria-label="Đóng hộp thoại"
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-3">
+              {quickPackLoading && (
+                <div className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-700">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Đang tạo Gói Đăng Nhanh chuẩn Markdown & JSON từ hệ thống...</span>
+                </div>
+              )}
+              {quickPackItems.map((item, idx) => (
+                <div
+                  key={item.target}
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-slate-900">{item.target}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(
+                          `${item.title}\n\n${item.caption}${item.firstComment ? `\n\n[Bình luận đầu tiên]\n${item.firstComment}` : ''}`
+                        );
+                        setCopiedIdx(idx);
+                        window.setTimeout(() => setCopiedIdx(null), 1500);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      {copiedIdx === idx ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Đã sao chép</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Sao chép bài</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-indigo-700 font-medium">{item.mediaNote}</p>
+                  <pre className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-700 font-sans">
+                    {item.caption}
+                  </pre>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setQuickPackModalOpen(false)}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Đóng
+              </button>
+              {serverQuickPack && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerFileDownload(
+                        serverQuickPack.jsonFileName,
+                        serverQuickPack.json,
+                        'application/json;charset=utf-8'
+                      );
+                      onToast('Đã tải xuống goi-dang-nhanh.json.', 'success');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <FileCode2 className="w-4 h-4 text-indigo-600" />
+                    <span>Tải JSON</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerFileDownload(
+                        serverQuickPack.markdownFileName,
+                        serverQuickPack.markdown,
+                        'text/markdown;charset=utf-8'
+                      );
+                      onToast('Đã tải xuống goi-dang-nhanh.md.', 'success');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4 text-emerald-600" />
+                    <span>Tải Markdown (.md)</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  downloadQuickPostPack(workspace, variants, media);
+                  onToast('Đã tải xuống tệp Gói Đăng Nhanh (.txt).', 'success');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Tải Gói Đăng Nhanh (.txt)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

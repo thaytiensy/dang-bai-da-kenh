@@ -12,7 +12,7 @@ export async function POST(request: NextRequest) {
       return fromZodError(parsed.error);
     }
 
-    const tenant = requireTenantContext(request, {
+    const tenant = await requireTenantContext(request, {
       workspaceIdOverride: parsed.data.workspaceId,
     });
     if (!tenant.ok) return tenant.response;

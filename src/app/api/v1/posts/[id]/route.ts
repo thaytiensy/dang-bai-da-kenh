@@ -1,18 +1,18 @@
 import { NextRequest } from 'next/server';
 import { handleRouteError, requireTenantContext } from '@/lib/auth/tenant';
 import { fromZodError, ok } from '@/lib/http/response';
-import { fallbackStore } from '@/lib/services/fallback-store';
+import { appRuntime } from '@/lib/services/app-runtime';
 import { updatePostSchema } from '@/lib/validation/schemas';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(request: NextRequest, context: RouteContext) {
   try {
-    const tenant = requireTenantContext(request);
+    const tenant = await requireTenantContext(request);
     if (!tenant.ok) return tenant.response;
 
     const { id } = await context.params;
-    const post = fallbackStore.getPost(tenant.ctx.workspace.id, id);
+    const post = await appRuntime.getPost(tenant.ctx.workspace.id, id);
     return ok({ post }, { workspaceId: tenant.ctx.workspace.id });
   } catch (error) {
     return handleRouteError(error);
@@ -21,7 +21,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
   try {
-    const tenant = requireTenantContext(request, { minRole: 'EDITOR' });
+    const tenant = await requireTenantContext(request, { minRole: 'EDITOR' });
     if (!tenant.ok) return tenant.response;
 
     const { id } = await context.params;
@@ -31,7 +31,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       return fromZodError(parsed.error, { workspaceId: tenant.ctx.workspace.id });
     }
 
-    const post = fallbackStore.updatePost(
+    const post = await appRuntime.updatePost(
       tenant.ctx.workspace.id,
       id,
       tenant.ctx.user.id,
@@ -45,11 +45,11 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
   try {
-    const tenant = requireTenantContext(request, { minRole: 'EDITOR' });
+    const tenant = await requireTenantContext(request, { minRole: 'EDITOR' });
     if (!tenant.ok) return tenant.response;
 
     const { id } = await context.params;
-    fallbackStore.deletePost(tenant.ctx.workspace.id, id);
+    await appRuntime.deletePost(tenant.ctx.workspace.id, id);
     return ok({ deleted: true, id }, { workspaceId: tenant.ctx.workspace.id });
   } catch (error) {
     return handleRouteError(error);

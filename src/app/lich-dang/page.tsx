@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import ManHinhLichDang from '@/components/ManHinhLichDang';
+import { WorkspaceRuntimeShell } from '@/components/WorkspaceRuntimeShell';
 
 export const metadata: Metadata = {
   title: 'Lịch đăng — Đăng Bài Đa Kênh',
@@ -7,5 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function TrangLichDang() {
-  return <ManHinhLichDang />;
+  return <WorkspaceRuntimeShell section="calendar" />;
 }

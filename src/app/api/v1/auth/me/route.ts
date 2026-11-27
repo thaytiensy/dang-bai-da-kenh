@@ -1,19 +1,18 @@
 import { NextRequest } from 'next/server';
 import { handleRouteError, requireAuth, requireTenantContext } from '@/lib/auth/tenant';
 import { ok } from '@/lib/http/response';
-import { fallbackStore } from '@/lib/services/fallback-store';
+import { appRuntime } from '@/lib/services/app-runtime';
 
 export async function GET(request: NextRequest) {
   try {
-    const tenant = requireTenantContext(request);
+    const tenant = await requireTenantContext(request);
     if (!tenant.ok) {
-      // Fallback: if user is authenticated but requested workspace failed, still distinguish 401 vs 403
-      const auth = requireAuth(request);
+      const auth = await requireAuth(request);
       if (!auth.ok) return auth.response;
       return tenant.response;
     }
 
-    const workspaces = fallbackStore.listWorkspacesForUser(tenant.ctx.user.id);
+    const workspaces = await appRuntime.listWorkspacesForUser(tenant.ctx.user.id);
     return ok(
       {
         user: tenant.ctx.user,

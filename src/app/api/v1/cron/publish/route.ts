@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/http/response';
-import { fallbackStore } from '@/lib/services/fallback-store';
+import { appRuntime } from '@/lib/services/app-runtime';
 
 function isAuthorizedCron(request: NextRequest): boolean {
   const configuredSecret = process.env.CRON_SECRET?.trim();
@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
   if (!isAuthorizedCron(request)) {
     return fail(401, 'UNAUTHORIZED_CRON', 'Thiếu hoặc sai mã bảo mật chạy lịch tự động.');
   }
-  const result = fallbackStore.runDueCronJobs();
+  const result = await appRuntime.runDueCronJobs();
   return ok(result);
 }
 
@@ -31,6 +31,6 @@ export async function GET(request: NextRequest) {
   if (!isAuthorizedCron(request)) {
     return fail(401, 'UNAUTHORIZED_CRON', 'Thiếu hoặc sai mã bảo mật chạy lịch tự động.');
   }
-  const result = fallbackStore.runDueCronJobs();
+  const result = await appRuntime.runDueCronJobs();
   return ok(result);
 }

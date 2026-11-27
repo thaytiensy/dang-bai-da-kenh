@@ -1,5 +1,5 @@
 /**
- * Omni-Post Studio — Shared Multi-Tenant SaaS Contract
+ * Đăng Bài Đa Kênh — Hợp đồng kiểu dữ liệu SaaS đa người dùng
  * Hợp đồng kiểu dữ liệu dùng chung cho Frontend (Hà), Backend Core (Đức),
  * AI & Media Pipeline (Tuấn), và API Integrator / Architecture (Thuật).
  */
@@ -63,11 +63,23 @@ export interface Workspace {
   slug: string;
   ownerId: string;
   planTier: PlanTier;
+  role?: WorkspaceRole;
   brandName: string;
   watermarkUrl?: string | null;
   defaultPolicyMode: PolicyMode;
   defaultTone?: ToneId;
   timezone?: string;
+  environmentMode?: 'SANDBOX' | 'LIVE';
+  brandMetadata?: {
+    handle?: string;
+    niche?: string;
+    watermarkText?: string;
+    watermarkPosition?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+    coverThemeColor?: string;
+    defaultHashtags?: string[];
+    tiktokShopProductTitle?: string;
+    tiktokShopPriceVnd?: number;
+  };
   createdAt: string;
   updatedAt: string;
 }

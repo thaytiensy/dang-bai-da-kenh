@@ -1,7 +1,7 @@
 import type { NextRequest, NextResponse } from 'next/server';
 import { ROLE_LABELS, ROLE_RANK, SUBSCRIPTION_PLANS } from '@/lib/constants/plans';
 import { fail } from '@/lib/http/response';
-import { fallbackStore, StoreError } from '@/lib/services/fallback-store';
+import { appRuntime, StoreError } from '@/lib/services/app-runtime';
 import {
   ACTIVE_WORKSPACE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
@@ -40,11 +40,12 @@ export function extractSessionToken(request: Request | NextRequest): string | nu
   return getCookieValue(request, SESSION_COOKIE_NAME);
 }
 
-export function requireAuth(
+export async function requireAuth(
   request: Request | NextRequest
-):
+): Promise<
   | { ok: true; user: User; session: SessionPayload }
-  | { ok: false; response: NextResponse<ApiResponse<never>> } {
+  | { ok: false; response: NextResponse<ApiResponse<never>> }
+> {
   const token = extractSessionToken(request);
   const session = verifySessionToken(token);
   if (!session) {
@@ -54,7 +55,7 @@ export function requireAuth(
     };
   }
 
-  const user = fallbackStore.getUserById(session.userId);
+  const user = await appRuntime.getUserById(session.userId);
   if (!user) {
     return {
       ok: false,
@@ -65,17 +66,18 @@ export function requireAuth(
   return { ok: true, user, session };
 }
 
-export function requireTenantContext(
+export async function requireTenantContext(
   request: Request | NextRequest,
   options?: {
     minRole?: WorkspaceRole;
     allowedRoles?: WorkspaceRole[];
     workspaceIdOverride?: string;
   }
-):
+): Promise<
   | { ok: true; ctx: TenantContext }
-  | { ok: false; response: NextResponse<ApiResponse<never>> } {
-  const auth = requireAuth(request);
+  | { ok: false; response: NextResponse<ApiResponse<never>> }
+> {
+  const auth = await requireAuth(request);
   if (!auth.ok) {
     return auth;
   }
@@ -95,8 +97,8 @@ export function requireTenantContext(
     };
   }
 
-  const workspace = fallbackStore.getWorkspaceById(workspaceId);
-  const membership = fallbackStore.getMembership(auth.user.id, workspaceId);
+  const workspace = await appRuntime.getWorkspaceById(workspaceId);
+  const membership = await appRuntime.getMembership(auth.user.id, workspaceId);
 
   if (!workspace || !membership) {
     return {
@@ -135,7 +137,7 @@ export function requireTenantContext(
   }
 
   const plan = SUBSCRIPTION_PLANS[workspace.planTier];
-  const quota = fallbackStore.getUsageQuota(workspace.id);
+  const quota = await appRuntime.getUsageQuota(workspace.id);
 
   return {
     ok: true,

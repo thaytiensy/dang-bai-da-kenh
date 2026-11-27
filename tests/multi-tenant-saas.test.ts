@@ -13,18 +13,19 @@ import { GET as getPlansHandler, POST as upgradePlanHandler } from '@/app/api/v1
 import { GET as getUsageHandler } from '@/app/api/v1/billing/usage/route';
 import { GET as listAccountsHandler, POST as connectAccountHandler } from '@/app/api/v1/accounts/route';
 import { GET as oauthStartHandler } from '@/app/api/v1/accounts/oauth/[channel]/start/route';
-import { POST as oauthCallbackHandler } from '@/app/api/v1/accounts/oauth/[channel]/callback/route';
+import { GET as oauthCallbackGetHandler, POST as oauthCallbackHandler } from '@/app/api/v1/accounts/oauth/[channel]/callback/route';
 import { POST as presignMediaHandler } from '@/app/api/v1/media/presign/route';
 import { GET as listPostsHandler, POST as createPostHandler } from '@/app/api/v1/posts/route';
-import { GET as getPostHandler } from '@/app/api/v1/posts/[id]/route';
+import { GET as getPostHandler, PATCH as patchPostHandler } from '@/app/api/v1/posts/[id]/route';
 import { POST as optimizePostHandler } from '@/app/api/v1/posts/[id]/optimize/route';
 import { POST as schedulePostHandler } from '@/app/api/v1/posts/[id]/schedule/route';
+import { POST as publishNowHandler } from '@/app/api/v1/posts/[id]/publish-now/route';
 import { GET as listJobsHandler } from '@/app/api/v1/jobs/route';
 import { POST as cancelJobHandler } from '@/app/api/v1/jobs/[id]/cancel/route';
 import { POST as retryJobHandler } from '@/app/api/v1/jobs/[id]/retry/route';
 import { GET as getJobLogsHandler } from '@/app/api/v1/jobs/[id]/logs/route';
 import { POST as cronPublishHandler } from '@/app/api/v1/cron/publish/route';
-import { resetFallbackStoreForTests } from '@/lib/services/fallback-store';
+import { resetRuntimeForTests } from '@/lib/services/app-runtime';
 
 function makeRequest(
   url: string,
@@ -56,7 +57,7 @@ function makeRequest(
 
 describe('Omni-Post Studio Multi-Tenant SaaS API v1', () => {
   beforeEach(() => {
-    resetFallbackStoreForTests();
+    resetRuntimeForTests();
   });
 
   it('returns 401 when unauthenticated on protected routes and supports register/login/me/logout', async () => {
@@ -348,7 +349,7 @@ describe('Omni-Post Studio Multi-Tenant SaaS API v1', () => {
     const token = demoJson.data.token as string;
     const wsId = demoJson.data.workspace.id as string;
 
-    // Connect OAuth Threads sandbox
+    // Connect OAuth Threads sandbox using HMAC-signed state from /start
     const oauthStartRes = await oauthStartHandler(
       makeRequest('http://localhost:4410/api/v1/accounts/oauth/threads/start?mode=sandbox', {
         token,
@@ -357,17 +358,33 @@ describe('Omni-Post Studio Multi-Tenant SaaS API v1', () => {
       { params: Promise.resolve({ channel: 'threads' }) }
     );
     expect(oauthStartRes.status).toBe(200);
+    const oauthStartJson = await oauthStartRes.json();
+    const signedState = oauthStartJson.data.state as string;
+    expect(signedState).toContain('.');
 
     const oauthCbRes = await oauthCallbackHandler(
       makeRequest('http://localhost:4410/api/v1/accounts/oauth/threads/callback', {
         method: 'POST',
         token,
         workspaceId: wsId,
-        body: { code: 'ok', mode: 'sandbox' },
+        body: { code: 'ok', mode: 'sandbox', state: signedState },
       }),
       { params: Promise.resolve({ channel: 'threads' }) }
     );
     expect(oauthCbRes.status).toBe(201);
+
+    // Reusing same state nonce must be rejected with INVALID_OAUTH_STATE
+    const replayCbRes = await oauthCallbackHandler(
+      makeRequest('http://localhost:4410/api/v1/accounts/oauth/threads/callback', {
+        method: 'POST',
+        token,
+        workspaceId: wsId,
+        body: { code: 'ok', mode: 'sandbox', state: signedState },
+      }),
+      { params: Promise.resolve({ channel: 'threads' }) }
+    );
+    expect(replayCbRes.status).toBe(400);
+    expect((await replayCbRes.json()).error.code).toBe('INVALID_OAUTH_STATE');
 
     // Direct connect YouTube
     const ytRes = await connectAccountHandler(
@@ -522,5 +539,202 @@ describe('Omni-Post Studio Multi-Tenant SaaS API v1', () => {
     );
     expect(logsRes.status).toBe(200);
     expect((await logsRes.json()).data.logs.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('rejects OAuth GET/POST callbacks with missing/invalid state or missing CSRF cookie and accepts valid GET flow', async () => {
+    const demoJson = await (await demoHandler()).json();
+    const token = demoJson.data.token as string;
+    const wsId = demoJson.data.workspace.id as string;
+
+    // 1. POST missing state
+    const postMissing = await oauthCallbackHandler(
+      makeRequest('http://localhost:4410/api/v1/accounts/oauth/facebook/callback', {
+        method: 'POST',
+        token,
+        workspaceId: wsId,
+        body: { code: 'ok', mode: 'sandbox' },
+      }),
+      { params: Promise.resolve({ channel: 'facebook' }) }
+    );
+    expect(postMissing.status).toBe(400);
+    expect((await postMissing.json()).error.code).toBe('INVALID_OAUTH_STATE');
+
+    // 2. POST tampered state
+    const postTampered = await oauthCallbackHandler(
+      makeRequest('http://localhost:4410/api/v1/accounts/oauth/facebook/callback', {
+        method: 'POST',
+        token,
+        workspaceId: wsId,
+        body: { code: 'ok', mode: 'sandbox', state: 'tampered.payload' },
+      }),
+      { params: Promise.resolve({ channel: 'facebook' }) }
+    );
+    expect(postTampered.status).toBe(403);
+    expect((await postTampered.json()).error.code).toBe('INVALID_OAUTH_STATE');
+
+    // 3. GET missing state and cookie
+    const getMissing = await oauthCallbackGetHandler(
+      makeRequest('http://localhost:4410/api/v1/accounts/oauth/facebook/callback?code=ok&mode=sandbox', {
+        token,
+        workspaceId: wsId,
+      }),
+      { params: Promise.resolve({ channel: 'facebook' }) }
+    );
+    expect(getMissing.status).toBe(400);
+    expect((await getMissing.json()).error.code).toBe('INVALID_OAUTH_STATE');
+
+    // 4. Start GET -> GET callback without CSRF cookie must fail 403
+    const startRes = await oauthStartHandler(
+      makeRequest('http://localhost:4410/api/v1/accounts/oauth/zalo/start?mode=sandbox', {
+        token,
+        workspaceId: wsId,
+      }),
+      { params: Promise.resolve({ channel: 'zalo' }) }
+    );
+    const startJson = await startRes.json();
+    const state = startJson.data.state as string;
+    const setCookie = startRes.headers.get('set-cookie') || '';
+    const nonceCookie = setCookie.split(';')[0];
+    expect(nonceCookie).toContain('dang_bai_oauth_nonce=');
+
+    const getNoCookie = await oauthCallbackGetHandler(
+      makeRequest(`http://localhost:4410/api/v1/accounts/oauth/zalo/callback?state=${encodeURIComponent(state)}&code=ok&mode=sandbox`, {
+        token,
+        workspaceId: wsId,
+      }),
+      { params: Promise.resolve({ channel: 'zalo' }) }
+    );
+    expect(getNoCookie.status).toBe(403);
+    expect((await getNoCookie.json()).error.code).toBe('INVALID_OAUTH_STATE');
+
+    // 5. GET callback with valid state + matching HttpOnly cookie succeeds 201
+    const getValid = await oauthCallbackGetHandler(
+      makeRequest(`http://localhost:4410/api/v1/accounts/oauth/zalo/callback?state=${encodeURIComponent(state)}&code=ok&mode=sandbox`, {
+        token,
+        workspaceId: wsId,
+        headers: { cookie: nonceCookie },
+      }),
+      { params: Promise.resolve({ channel: 'zalo' }) }
+    );
+    expect(getValid.status).toBe(201);
+  });
+
+  it('schedules only selected subset of channels, blocks FREE plan channel quota bypass, and prevents DRAFT downgrade after schedule', async () => {
+    const regJson = await (
+      await registerHandler(
+        makeRequest('http://localhost:4410/api/v1/auth/register', {
+          method: 'POST',
+          body: {
+            email: 'free-shop@dangbaidakenh.vn',
+            password: 'MatKhau123!',
+            fullName: 'Chủ Shop Miễn Phí',
+            workspaceName: 'Shop Miễn Phí',
+          },
+        })
+      )
+    ).json();
+    const token = regJson.data.token as string;
+    const wsId = regJson.data.workspace.id as string;
+
+    // Verify /auth/me includes real role on workspaces list
+    const meJson = await (
+      await meHandler(makeRequest('http://localhost:4410/api/v1/auth/me', { token, workspaceId: wsId }))
+    ).json();
+    expect(meJson.data.workspaces[0].role).toBe('OWNER');
+
+    // Create 2-channel post [facebook, tiktok]
+    const createRes = await createPostHandler(
+      makeRequest('http://localhost:4410/api/v1/posts', {
+        method: 'POST',
+        token,
+        workspaceId: wsId,
+        body: {
+          title: 'Khuyến mãi cuối tuần',
+          sourceContent: 'Sản phẩm chính hãng hỗ trợ chăm sóc da dịu nhẹ mỗi ngày.',
+          channels: ['facebook', 'tiktok'],
+        },
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const postId = (await createRes.json()).data.post.id as string;
+
+    // Schedule ONLY [facebook] -> 201 and ONLY 1 Facebook job created
+    const schedFb = await schedulePostHandler(
+      makeRequest(`http://localhost:4410/api/v1/posts/${postId}/schedule`, {
+        method: 'POST',
+        token,
+        workspaceId: wsId,
+        body: {
+          channels: ['facebook'],
+          publishNow: true,
+          idempotencyKey: 'req-fb-only-01',
+        },
+      }),
+      { params: Promise.resolve({ id: postId }) }
+    );
+    expect(schedFb.status).toBe(201);
+    const schedFbJson = await schedFb.json();
+    expect(schedFbJson.data.jobs).toHaveLength(1);
+    expect(schedFbJson.data.jobs[0].channel).toBe('facebook');
+
+    // Attempting to revert a scheduled post back to DRAFT -> 409 INVALID_STATE_TRANSITION
+    const revertDraft = await patchPostHandler(
+      makeRequest(`http://localhost:4410/api/v1/posts/${postId}`, {
+        method: 'PATCH',
+        token,
+        workspaceId: wsId,
+        body: { status: 'DRAFT' },
+      }),
+      { params: Promise.resolve({ id: postId }) }
+    );
+    expect(revertDraft.status).toBe(409);
+    expect((await revertDraft.json()).error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Create a 3-channel post on FREE plan (maxChannels = 2; facebook already auto-connected)
+    // Scheduling [facebook, tiktok, threads] requires adding 2 new channels -> total 3 > 2 -> MUST fail 403 CHANNEL_LIMIT_EXCEEDED
+    const create3Res = await createPostHandler(
+      makeRequest('http://localhost:4410/api/v1/posts', {
+        method: 'POST',
+        token,
+        workspaceId: wsId,
+        body: {
+          title: 'Bài viết 3 kênh',
+          sourceContent: 'Nội dung thử nghiệm giới hạn kênh gói Miễn phí.',
+          channels: ['facebook', 'tiktok', 'threads'],
+        },
+      })
+    );
+    const post3Id = (await create3Res.json()).data.post.id as string;
+
+    const overLimitSched = await schedulePostHandler(
+      makeRequest(`http://localhost:4410/api/v1/posts/${post3Id}/schedule`, {
+        method: 'POST',
+        token,
+        workspaceId: wsId,
+        body: {
+          channels: ['facebook', 'tiktok', 'threads'],
+          publishNow: true,
+          idempotencyKey: 'req-over-limit-sched',
+        },
+      }),
+      { params: Promise.resolve({ id: post3Id }) }
+    );
+    expect(overLimitSched.status).toBe(403);
+    expect((await overLimitSched.json()).error.code).toBe('CHANNEL_LIMIT_EXCEEDED');
+
+    const overLimitPubNow = await publishNowHandler(
+      makeRequest(`http://localhost:4410/api/v1/posts/${post3Id}/publish-now`, {
+        method: 'POST',
+        token,
+        workspaceId: wsId,
+        body: {
+          channels: ['facebook', 'tiktok', 'threads'],
+          idempotencyKey: 'req-over-limit-pubnow',
+        },
+      }),
+      { params: Promise.resolve({ id: post3Id }) }
+    );
+    expect(overLimitPubNow.status).toBe(403);
+    expect((await overLimitPubNow.json()).error.code).toBe('CHANNEL_LIMIT_EXCEEDED');
   });
 });
