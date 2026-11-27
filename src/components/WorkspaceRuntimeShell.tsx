@@ -33,11 +33,19 @@ import { CHANNEL_META } from '@/utils/channelRules';
 import { PLAN_LABELS, ROLE_LABELS } from '@/utils/labels';
 import { SECTION_TO_ROUTE } from '@/utils/routes';
 import { AppShell } from '@/components/ui/layout/AppShell';
-import { ContentStudioView, type StudioDraftPayload } from '@/components/ui/studio/ContentStudioView';
+import {
+  ContentStudioView,
+  type StudioDraftPayload,
+  type StudioExternalCommand,
+} from '@/components/ui/studio/ContentStudioView';
 import { CalendarView } from '@/components/ui/calendar/CalendarView';
 import { ChannelsView } from '@/components/ui/channels/ChannelsView';
 import { LogsView } from '@/components/ui/logs/LogsView';
-import type { SceneActivityEvent, SceneEventType } from '@/components/three/worldConfig';
+import type {
+  SceneActivityEvent,
+  SceneEventType,
+  WorldActionCommand,
+} from '@/components/three/worldConfig';
 import { LogsDrawer } from '@/components/ui/logs/LogsDrawer';
 import { TeamBillingView } from '@/components/ui/billing/TeamBillingView';
 
@@ -296,6 +304,7 @@ function buildCalendarPostJobs(
     const channelResults: ChannelJobResult[] =
       postJobs.length > 0
         ? postJobs.map((j) => ({
+            jobId: j.id,
             channel: j.channel,
             status:
               j.status === 'SUCCEEDED'
@@ -388,6 +397,9 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
   const [jobs, setJobs] = useState<PublishJob[]>([]);
   const [logs, setLogs] = useState<PublishLog[]>([]);
   const [drawerJobId, setDrawerJobId] = useState<string | null>(null);
+  const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
+  const [selectedPostId, setSelectedPostId] = useState<string | null | undefined>(undefined);
+  const [studioCommand, setStudioCommand] = useState<StudioExternalCommand | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const showToast = useCallback(
@@ -507,6 +519,35 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
     return buildCalendarPostJobs(activeWorkspace, posts, jobs, logs);
   }, [activeWorkspace, posts, jobs, logs]);
 
+  const activeStudioPost = useMemo<MasterPost | null>(() => {
+    if (selectedPostId === null) return null;
+    if (typeof selectedPostId === 'string') {
+      return posts.find((p) => p.id === selectedPostId) ?? posts[0] ?? null;
+    }
+    return posts[0] ?? null;
+  }, [posts, selectedPostId]);
+
+  useEffect(() => {
+    if (section !== 'studio') return;
+    try {
+      const raw = window.sessionStorage.getItem('dang_bai_pending_studio_intent_v3');
+      if (!raw) return;
+      window.sessionStorage.removeItem('dang_bai_pending_studio_intent_v3');
+      const parsed = JSON.parse(raw) as {
+        selectedPostId?: string | null;
+        command?: StudioExternalCommand | null;
+      };
+      if ('selectedPostId' in parsed) {
+        setSelectedPostId(parsed.selectedPostId);
+      }
+      if (parsed.command) {
+        setStudioCommand({ ...parsed.command, id: Date.now() });
+      }
+    } catch {
+      // Bỏ qua nếu sessionStorage lỗi
+    }
+  }, [section]);
+
   const drawerJob = useMemo(
     () => calendarJobs.find((j) => j.id === drawerJobId) ?? null,
     [calendarJobs, drawerJobId]
@@ -546,7 +587,9 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         if (!createRes.ok || !createJson?.ok) {
           throw new Error(createJson?.error?.message || 'Không thể lưu bài viết.');
         }
-        return createJson.data.post as MasterPost;
+        const created = createJson.data.post as MasterPost;
+        setSelectedPostId(created.id);
+        return created;
       }
 
       const variantPatches: Record<string, unknown> = {};
@@ -911,9 +954,232 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return;
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('approve_post', 'Phê duyệt bài đăng');
       showToast('Đã phê duyệt bài đăng để sẵn sàng lên lịch.', 'success');
     } catch {
       showToast('Lỗi kết nối khi duyệt bài.', 'error');
+    }
+  };
+
+  const handleRunDueQueue = async () => {
+    if (!activeWorkspaceApi) return;
+    try {
+      const res = await fetch('/api/v1/jobs/run-due', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-workspace-id': activeWorkspaceApi.id,
+        },
+        credentials: 'include',
+        body: JSON.stringify({}),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        showToast(json?.error?.message || 'Không thể chạy hàng đợi đến hạn.', 'error');
+        return;
+      }
+      await loadWorkspaceBundle(activeWorkspaceApi.id);
+      const data = json.data as {
+        processed: number;
+        succeeded: number;
+        failed: number;
+        retried: number;
+      };
+      emitSceneEvent('run_due_queue', 'Chạy hàng đợi đến hạn');
+      if (data.processed === 0) {
+        showToast('Hiện chưa có bài hẹn lịch nào tới hạn chạy.', 'info');
+      } else {
+        showToast(
+          `Đã xử lý ${data.processed} tác vụ đến hạn (${data.succeeded} thành công, ${data.failed} lỗi, ${data.retried} hẹn thử lại).`,
+          data.failed > 0 ? 'info' : 'success'
+        );
+      }
+    } catch {
+      showToast('Lỗi kết nối khi chạy hàng đợi đến hạn.', 'error');
+    }
+  };
+
+  const handleDeletePost = async (postId: string) => {
+    if (!activeWorkspaceApi) return;
+    try {
+      const res = await fetch(`/api/v1/posts/${postId}`, {
+        method: 'DELETE',
+        headers: { 'x-workspace-id': activeWorkspaceApi.id },
+        credentials: 'include',
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        showToast(json?.error?.message || 'Không thể xóa bài viết.', 'error');
+        return;
+      }
+      if (selectedPostId === postId) {
+        setSelectedPostId(undefined);
+      }
+      await loadWorkspaceBundle(activeWorkspaceApi.id);
+      showToast('Đã xóa bài viết khỏi cửa hàng.', 'info');
+    } catch {
+      showToast('Lỗi kết nối khi xóa bài viết.', 'error');
+    }
+  };
+
+  const handleRetrySingleJob = async (jobId: string) => {
+    if (!activeWorkspaceApi) return;
+    try {
+      const res = await fetch(`/api/v1/jobs/${jobId}/retry`, {
+        method: 'POST',
+        headers: { 'x-workspace-id': activeWorkspaceApi.id },
+        credentials: 'include',
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        showToast(json?.error?.message || 'Không thể thử lại kênh này.', 'error');
+        return;
+      }
+      await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('retry_failed', 'Thử lại kênh lỗi đơn lẻ');
+      showToast('Đã đưa tác vụ kênh lỗi vào hàng đợi chạy lại.', 'success');
+    } catch {
+      showToast('Lỗi kết nối khi thử lại kênh.', 'error');
+    }
+  };
+
+  const handleCancelSingleJob = async (jobId: string) => {
+    if (!activeWorkspaceApi) return;
+    try {
+      const res = await fetch(`/api/v1/jobs/${jobId}/cancel`, {
+        method: 'POST',
+        headers: { 'x-workspace-id': activeWorkspaceApi.id },
+        credentials: 'include',
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        showToast(json?.error?.message || 'Không thể hủy tác vụ đang chờ.', 'error');
+        return;
+      }
+      await loadWorkspaceBundle(activeWorkspaceApi.id);
+      showToast('Đã hủy tác vụ chờ đăng trên kênh đã chọn.', 'info');
+    } catch {
+      showToast('Lỗi kết nối khi hủy tác vụ.', 'error');
+    }
+  };
+
+  const handleRefreshSync = async () => {
+    if (!activeWorkspaceApi) return;
+    try {
+      await loadWorkspaceBundle(activeWorkspaceApi.id);
+      showToast('Đã đồng bộ lại trạng thái 6 kênh của cửa hàng.', 'success');
+    } catch {
+      showToast('Không thể làm mới trạng thái đồng bộ.', 'error');
+    }
+  };
+
+  const navigateToStudioIntent = (intent: {
+    selectedPostId?: string | null;
+    command?: StudioExternalCommand | null;
+  }) => {
+    if (section === 'studio') {
+      if ('selectedPostId' in intent) {
+        setSelectedPostId(intent.selectedPostId);
+      }
+      if (intent.command) {
+        setStudioCommand({ ...intent.command, id: Date.now() });
+      }
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(
+        'dang_bai_pending_studio_intent_v3',
+        JSON.stringify(intent)
+      );
+    } catch {
+      // Bỏ qua nếu sessionStorage bị khóa
+    }
+    router.push(SECTION_TO_ROUTE.studio);
+  };
+
+  const handleWorldAction = (command: WorldActionCommand) => {
+    switch (command.type) {
+      case 'new_post':
+        navigateToStudioIntent({ selectedPostId: null });
+        showToast('Đang mở Xưởng Nội Dung với bản nháp trống mới.', 'info');
+        return;
+      case 'optimize_ai':
+        navigateToStudioIntent({
+          command: { id: Date.now(), type: 'optimize_ai' },
+        });
+        return;
+      case 'focus_media':
+        navigateToStudioIntent({
+          command: { id: Date.now(), type: 'focus_media' },
+        });
+        return;
+      case 'open_quick_pack':
+        navigateToStudioIntent({
+          command: { id: Date.now(), type: 'open_quick_pack' },
+        });
+        return;
+      case 'select_channel_preview':
+        navigateToStudioIntent({
+          command: {
+            id: Date.now(),
+            type: 'select_channel_preview',
+            channel: command.channel,
+          },
+        });
+        return;
+      case 'approve_next_post': {
+        const pending = posts.find((p) => p.status === 'IN_REVIEW');
+        if (!pending) {
+          showToast('Hiện không có bài viết nào đang chờ duyệt.', 'info');
+          return;
+        }
+        void handleApproveJob(pending.id);
+        return;
+      }
+      case 'run_due_queue':
+        void handleRunDueQueue();
+        return;
+      case 'retry_failed_top': {
+        const failedPost = posts.find(
+          (p) => p.status === 'PARTIAL_FAILED' || p.status === 'FAILED'
+        );
+        if (!failedPost) {
+          showToast('Không có bài nào gặp lỗi cần thử lại.', 'info');
+          return;
+        }
+        void handleRetryFailedOnly(failedPost.id);
+        return;
+      }
+      case 'one_click_sandbox':
+        void handleOneClickSandboxAll();
+        return;
+      case 'connect_channel_sandbox':
+        if (command.channel) {
+          void handleConnectChannel(command.channel, 'SANDBOX');
+        }
+        return;
+      case 'connect_channel_live':
+        if (command.channel) {
+          void handleConnectChannel(command.channel, 'LIVE');
+        }
+        return;
+      case 'disconnect_channel':
+        if (command.channel) {
+          void handleDisconnectChannel(command.channel);
+        }
+        return;
+      case 'toggle_env_mode':
+        if (activeWorkspace) {
+          void handleToggleEnvironmentMode(
+            activeWorkspace.environmentMode === 'SANDBOX' ? 'LIVE' : 'SANDBOX'
+          );
+        }
+        return;
+      case 'open_section':
+        if (command.section) {
+          router.push(SECTION_TO_ROUTE[command.section]);
+        }
+        return;
     }
   };
 
@@ -1117,8 +1383,15 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         activeSection={section}
         calendarJobs={calendarJobs}
         sceneEvent={sceneEvent}
+        selectedCharId={selectedCharId}
+        onSelectCharId={setSelectedCharId}
+        onWorldAction={handleWorldAction}
         onSelectSection={(sec) => router.push(SECTION_TO_ROUTE[sec])}
-        onSelectWorkspace={(wsId) => void handleSelectWorkspace(wsId)}
+        onSelectWorkspace={(wsId) => {
+          setSelectedPostId(undefined);
+          setSelectedCharId(null);
+          void handleSelectWorkspace(wsId);
+        }}
         onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
         onToggleEnvironmentMode={(mode) => void handleToggleEnvironmentMode(mode)}
         onLogout={() => void handleLogout()}
@@ -1126,7 +1399,12 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         {section === 'studio' && (
           <ContentStudioView
             workspace={activeWorkspace}
-            activePost={posts[0] ?? null}
+            posts={posts}
+            activePost={activeStudioPost}
+            selectedPostId={selectedPostId}
+            externalCommand={studioCommand}
+            onSelectPost={(postId) => setSelectedPostId(postId)}
+            onDeletePost={(postId) => void handleDeletePost(postId)}
             onOptimizeWithAi={handleOptimizeWithAi}
             onPresignMedia={handlePresignMedia}
             onSchedulePost={handleSchedulePost}
@@ -1144,6 +1422,11 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
             onApproveJob={(jobId) => void handleApproveJob(jobId)}
             onOpenLogs={(jobId) => setDrawerJobId(jobId)}
             onGoToStudio={() => router.push(SECTION_TO_ROUTE.studio)}
+            onRunDueQueue={handleRunDueQueue}
+            onEditPostInStudio={(postId) =>
+              navigateToStudioIntent({ selectedPostId: postId })
+            }
+            onDeletePost={(postId) => void handleDeletePost(postId)}
           />
         )}
 
@@ -1153,6 +1436,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
             onOneClickSandboxAll={handleOneClickSandboxAll}
             onConnectChannel={handleConnectChannel}
             onDisconnectChannel={handleDisconnectChannel}
+            onRefreshSync={handleRefreshSync}
             onGoToBilling={() => router.push(SECTION_TO_ROUTE.billing)}
           />
         )}
@@ -1163,6 +1447,9 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
             jobs={calendarJobs}
             onOpenLogs={(jobId) => setDrawerJobId(jobId)}
             onRetryFailedOnly={(jobId) => void handleRetryFailedOnly(jobId)}
+            onEditPostInStudio={(postId) =>
+              navigateToStudioIntent({ selectedPostId: postId })
+            }
           />
         )}
 
@@ -1182,6 +1469,8 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         canRetry={activeWorkspace.role !== 'VIEWER'}
         onClose={() => setDrawerJobId(null)}
         onRetryFailedOnly={(jobId) => void handleRetryFailedOnly(jobId)}
+        onRetrySingleJob={handleRetrySingleJob}
+        onCancelSingleJob={handleCancelSingleJob}
       />
 
       {toast && (

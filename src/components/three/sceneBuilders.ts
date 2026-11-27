@@ -1120,7 +1120,16 @@ export function syncWorldWithWorkspaceData(
   handle.billingTrophyMat.emissive.set(planColors[workspace.plan]);
 
   while (handle.billingMembersGroup.children.length > 0) {
-    handle.billingMembersGroup.remove(handle.billingMembersGroup.children[0]!);
+    const child = handle.billingMembersGroup.children[0]!;
+    handle.billingMembersGroup.remove(child);
+    if (child instanceof THREE.Mesh) {
+      child.geometry.dispose();
+      if (Array.isArray(child.material)) {
+        child.material.forEach((m) => m.dispose());
+      } else {
+        child.material.dispose();
+      }
+    }
   }
   const memberCount = Math.min(8, Math.max(1, workspace.members.length));
   for (let i = 0; i < memberCount; i++) {
@@ -1140,4 +1149,23 @@ export function syncWorldWithWorkspaceData(
     head.position.set(Math.cos(angle) * 1.45, 0.74, Math.sin(angle) * 1.45);
     handle.billingMembersGroup.add(seat, head);
   }
+}
+
+export function disposeObjectTree(root: THREE.Object3D) {
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.geometry?.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        const std = mat as THREE.MeshStandardMaterial;
+        std.map?.dispose();
+        std.dispose();
+      }
+    }
+  });
+}
+
+export function disposeCampusWorld(handle: CampusWorldHandle) {
+  disposeObjectTree(handle.worldGroup);
 }

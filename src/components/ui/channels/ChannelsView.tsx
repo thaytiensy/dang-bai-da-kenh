@@ -25,6 +25,7 @@ interface ChannelsViewProps {
   onOneClickSandboxAll: () => Promise<void> | void;
   onConnectChannel: (channel: ChannelId, mode: 'SANDBOX' | 'LIVE') => Promise<void> | void;
   onDisconnectChannel: (channel: ChannelId) => Promise<void> | void;
+  onRefreshSync?: () => Promise<void> | void;
   onGoToBilling: () => void;
 }
 
@@ -33,20 +34,37 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   onOneClickSandboxAll,
   onConnectChannel,
   onDisconnectChannel,
+  onRefreshSync,
   onGoToBilling,
 }) => {
   const [connectingChannel, setConnectingChannel] = useState<ChannelId | null>(null);
   const [bulkConnecting, setBulkConnecting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const planSpec = PLAN_SPECS[workspace.plan];
 
   const connectedCount = workspace.channels.filter(
     (c) => c.status !== 'DISCONNECTED'
+  ).length;
+  const liveCount = workspace.channels.filter((c) => c.status === 'CONNECTED').length;
+  const sandboxCount = workspace.channels.filter((c) => c.status === 'SANDBOX').length;
+  const expiringCount = workspace.channels.filter((c) => c.status === 'TOKEN_EXPIRING').length;
+  const disconnectedCount = workspace.channels.filter(
+    (c) => c.status === 'DISCONNECTED'
   ).length;
   const maxChannels = planSpec.maxChannels;
   const atLimit = maxChannels !== null && connectedCount >= maxChannels;
   const canManage =
     workspace.role === 'OWNER' || workspace.role === 'ADMIN';
 
+  const handleRefreshSync = async () => {
+    if (!onRefreshSync) return;
+    setSyncing(true);
+    try {
+      await onRefreshSync();
+    } finally {
+      setSyncing(false);
+    }
+  };
   const handleConnect = async (channel: ChannelId, mode: 'SANDBOX' | 'LIVE') => {
     setConnectingChannel(channel);
     try {
@@ -93,6 +111,17 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onRefreshSync && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleRefreshSync()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{syncing ? 'Đang đồng bộ...' : 'Làm mới đồng bộ'}</span>
+            </button>
+          )}
           {atLimit && (
             <button
               type="button"
@@ -112,6 +141,26 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
             <FlaskConical className="w-4 h-4" />
             <span>{bulkConnecting ? 'Đang tạo kết nối...' : 'Tạo kết nối Thử nghiệm 1 chạm'}</span>
           </button>
+        </div>
+      </div>
+
+      {/* Thanh tổng quan đồng bộ 6 kênh Đợt 1 & Đợt 2 */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5">
+          <p className="text-[11px] font-semibold text-emerald-700">Kênh Thực tế</p>
+          <p className="text-lg font-bold text-emerald-900 tabular-nums">{liveCount}</p>
+        </div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5">
+          <p className="text-[11px] font-semibold text-amber-700">Kênh Thử nghiệm</p>
+          <p className="text-lg font-bold text-amber-900 tabular-nums">{sandboxCount}</p>
+        </div>
+        <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2.5">
+          <p className="text-[11px] font-semibold text-rose-700">Sắp hết hạn</p>
+          <p className="text-lg font-bold text-rose-900 tabular-nums">{expiringCount}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+          <p className="text-[11px] font-semibold text-slate-500">Chưa kết nối</p>
+          <p className="text-lg font-bold text-slate-800 tabular-nums">{disconnectedCount}</p>
         </div>
       </div>
 

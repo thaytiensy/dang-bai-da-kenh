@@ -380,7 +380,10 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
       </section>
 
       {/* 3. Hình ảnh, Video & Xử lý Lưới Vùng An Toàn */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs space-y-4">
+      <section
+        id="media-safe-zone-section"
+        className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs space-y-4 scroll-mt-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-slate-900">

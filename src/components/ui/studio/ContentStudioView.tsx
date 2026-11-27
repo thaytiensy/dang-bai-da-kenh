@@ -1,7 +1,17 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Copy, Download, FileCode2, FileText, Loader2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  FileCode2,
+  FilePlus2,
+  FileText,
+  Loader2,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   ChannelId,
   ChannelValidationResult,
@@ -51,9 +61,20 @@ export interface StudioDraftPayload {
   variants: Record<ChannelId, ChannelVariant>;
 }
 
+export interface StudioExternalCommand {
+  id: number;
+  type: 'optimize_ai' | 'focus_media' | 'open_quick_pack' | 'select_channel_preview';
+  channel?: ChannelId;
+}
+
 interface ContentStudioViewProps {
   workspace: Workspace;
+  posts?: MasterPost[];
   activePost?: MasterPost | null;
+  selectedPostId?: string | null;
+  externalCommand?: StudioExternalCommand | null;
+  onSelectPost?: (postId: string | null) => void;
+  onDeletePost?: (postId: string) => Promise<void> | void;
   onOptimizeWithAi: (
     payload: StudioDraftPayload
   ) => Promise<{ post: MasterPost } | null>;
@@ -69,6 +90,17 @@ interface ContentStudioViewProps {
   ) => Promise<QuickPostPackOutput | null>;
   onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
+
+const POST_STATUS_LABELS: Record<MasterPost['status'], string> = {
+  DRAFT: 'Bản nháp',
+  IN_REVIEW: 'Chờ duyệt',
+  APPROVED: 'Đã duyệt',
+  SCHEDULED: 'Đã lên lịch',
+  PUBLISHING: 'Đang đăng',
+  PUBLISHED: 'Hoàn tất',
+  PARTIAL_FAILED: 'Lỗi một phần',
+  FAILED: 'Lỗi toàn bộ',
+};
 
 function triggerFileDownload(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -112,7 +144,12 @@ function mapOmniVariantsToUi(
 
 export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   workspace,
+  posts = [],
   activePost,
+  selectedPostId,
+  externalCommand = null,
+  onSelectPost,
+  onDeletePost,
   onOptimizeWithAi,
   onPresignMedia,
   onSchedulePost,
@@ -120,6 +157,8 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   onFetchQuickPack,
   onToast,
 }) => {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const lastHandledCmdIdRef = useRef<number>(0);
   const defaultTitle =
     activePost?.title ||
     `${workspace.brandProfile.tiktokShopProductTitle} — Dịu nhẹ chuẩn hằng ngày`;
@@ -210,7 +249,31 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         };
       });
     }
-  }, [workspace.id, activePost?.id]);
+  }, [workspace.id, activePost?.id, selectedPostId]);
+
+  useEffect(() => {
+    if (!externalCommand || externalCommand.id === lastHandledCmdIdRef.current) {
+      return;
+    }
+    lastHandledCmdIdRef.current = externalCommand.id;
+
+    if (externalCommand.type === 'select_channel_preview' && externalCommand.channel) {
+      setActiveChannel(externalCommand.channel);
+      return;
+    }
+    if (externalCommand.type === 'focus_media') {
+      const target = document.getElementById('media-safe-zone-section');
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    if (externalCommand.type === 'open_quick_pack') {
+      void handleOpenQuickPack();
+      return;
+    }
+    if (externalCommand.type === 'optimize_ai') {
+      void handleGenerateAiVariants();
+    }
+  });
 
   const masterViolations = useMemo(
     () => scanPolicyViolations(`${masterTitle}\n${masterContent}\n${cta}`, policyMode),
@@ -408,6 +471,81 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
 
   return (
     <>
+      {/* Thanh chuyển nhanh Bài viết / Soạn bài mới */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+          <span className="text-[11px] font-bold text-slate-600 shrink-0">
+            Bài đang xử lý ({posts.length}):
+          </span>
+          <select
+            aria-label="Chọn bài viết để chỉnh sửa"
+            value={editingPostId ?? '__NEW__'}
+            onChange={(e) => {
+              setConfirmDeleteId(null);
+              const v = e.target.value;
+              onSelectPost?.(v === '__NEW__' ? null : v);
+            }}
+            className="min-w-[200px] max-w-md flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="__NEW__">+ Tạo bài viết nháp mới</option>
+            {posts.map((p) => (
+              <option key={p.id} value={p.id}>
+                [{POST_STATUS_LABELS[p.status]}] {p.title}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {workspace.role !== 'VIEWER' && (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmDeleteId(null);
+                onSelectPost?.(null);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" />
+              <span>Soạn bài mới</span>
+            </button>
+          )}
+          {editingPostId && workspace.role !== 'VIEWER' && onDeletePost && (
+            confirmDeleteId === editingPostId ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = editingPostId;
+                    setConfirmDeleteId(null);
+                    void onDeletePost(targetId);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  <span>Xác nhận xóa</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Hủy
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteId(editingPostId)}
+                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Xóa bài</span>
+              </button>
+            )
+          )}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <div className="xl:col-span-6">
           <StudioEditorPane

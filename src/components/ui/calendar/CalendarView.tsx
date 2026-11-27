@@ -10,9 +10,12 @@ import {
   FlaskConical,
   LayoutGrid,
   List,
+  PenLine,
+  Play,
   Radio,
   RotateCcw,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import type {
   CalendarPostJob,
@@ -30,6 +33,9 @@ interface CalendarViewProps {
   onApproveJob: (jobId: string) => void;
   onOpenLogs: (jobId: string) => void;
   onGoToStudio: () => void;
+  onRunDueQueue?: () => Promise<void> | void;
+  onEditPostInStudio?: (postId: string) => void;
+  onDeletePost?: (postId: string) => Promise<void> | void;
 }
 
 const ALL_CHANNELS: ChannelId[] = [
@@ -59,10 +65,24 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onApproveJob,
   onOpenLogs,
   onGoToStudio,
+  onRunDueQueue,
+  onEditPostInStudio,
+  onDeletePost,
 }) => {
   const [viewMode, setViewMode] = useState<'matrix' | 'list'>('matrix');
   const [statusFilter, setStatusFilter] = useState<'ALL' | PostStatus>('ALL');
+  const [runningQueue, setRunningQueue] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const handleRunQueue = async () => {
+    if (!onRunDueQueue) return;
+    setRunningQueue(true);
+    try {
+      await onRunDueQueue();
+    } finally {
+      setRunningQueue(false);
+    }
+  };
   const workspaceJobs = useMemo(
     () =>
       jobs
@@ -89,6 +109,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canAct && onRunDueQueue && (
+            <button
+              type="button"
+              disabled={runningQueue}
+              onClick={() => void handleRunQueue()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-55 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>{runningQueue ? 'Đang chạy hàng đợi...' : 'Chạy hàng đợi đến hạn'}</span>
+            </button>
+          )}
           <select
             aria-label="Lọc trạng thái bài đăng"
             value={statusFilter}
@@ -282,6 +313,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             </button>
                           )}
 
+                          {onEditPostInStudio && (
+                            <button
+                              type="button"
+                              onClick={() => onEditPostInStudio(job.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+                            >
+                              <PenLine className="w-3.5 h-3.5" />
+                              <span>Sửa</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => onOpenLogs(job.id)}
@@ -290,6 +332,30 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             <FileSearch className="w-3.5 h-3.5" />
                             <span>Nhật ký</span>
                           </button>
+
+                          {canAct && onDeletePost && job.status !== 'PUBLISHING' && (
+                            confirmDeleteId === job.id ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  void onDeletePost(job.id);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-rose-700 cursor-pointer"
+                              >
+                                <span>Xác nhận xóa</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(job.id)}
+                                title="Xóa bài khỏi lịch"
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -384,6 +450,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       <span>Thử lại chỉ các kênh lỗi</span>
                     </button>
                   )}
+                  {onEditPostInStudio && (
+                    <button
+                      type="button"
+                      onClick={() => onEditPostInStudio(job.id)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+                    >
+                      <PenLine className="w-3.5 h-3.5" />
+                      <span>Sửa trong Xưởng</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onOpenLogs(job.id)}
@@ -392,6 +468,29 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     <FileSearch className="w-3.5 h-3.5" />
                     <span>Xem dòng thời gian</span>
                   </button>
+                  {canAct && onDeletePost && job.status !== 'PUBLISHING' && (
+                    confirmDeleteId === job.id ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          void onDeletePost(job.id);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                      >
+                        <span>Xác nhận xóa</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(job.id)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Xóa</span>
+                      </button>
+                    )
+                  )}
                 </div>
               </article>
             );

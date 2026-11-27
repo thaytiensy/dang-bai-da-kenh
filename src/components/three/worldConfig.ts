@@ -12,10 +12,43 @@ export type SceneEventType =
   | 'schedule_post'
   | 'publish_now'
   | 'retry_failed'
+  | 'run_due_queue'
+  | 'approve_post'
   | 'connect_channel'
   | 'disconnect_channel'
   | 'upgrade_plan'
   | 'switch_workspace';
+
+export type WorldActionType =
+  | 'new_post'
+  | 'optimize_ai'
+  | 'focus_media'
+  | 'open_quick_pack'
+  | 'select_channel_preview'
+  | 'approve_next_post'
+  | 'run_due_queue'
+  | 'retry_failed_top'
+  | 'one_click_sandbox'
+  | 'connect_channel_sandbox'
+  | 'connect_channel_live'
+  | 'disconnect_channel'
+  | 'toggle_env_mode'
+  | 'open_section';
+
+export interface WorldActionCommand {
+  type: WorldActionType;
+  section?: AppSection;
+  channel?: ChannelId;
+  postId?: string;
+}
+
+export interface CharacterQuickAction {
+  id: string;
+  label: string;
+  tone: 'primary' | 'secondary' | 'amber' | 'emerald' | 'rose';
+  disabled?: boolean;
+  command: WorldActionCommand;
+}
 
 export interface SceneActivityEvent {
   id: number;
@@ -294,6 +327,19 @@ export function getCourierWaypointsForEvent(
         [9.2, 0.2, -4.6],
         [6.8, 0.2, 5.4],
       ];
+    case 'run_due_queue':
+      return [
+        [0, 0.2, -5.8],
+        [9.2, 0.2, -4.6],
+        [6.8, 0.2, 5.4],
+        [0, 0.2, -5.8],
+      ];
+    case 'approve_post':
+      return [
+        [-9.2, 0.2, -5.2],
+        [0, 0.2, -5.8],
+        [9.2, 0.2, -4.6],
+      ];
     case 'connect_channel':
     case 'disconnect_channel':
       return [
@@ -458,4 +504,183 @@ export function deriveWorldSimulationState(params: {
     courierActive: isEventFresh && sceneEvent?.type !== 'idle',
     courierLabel: isEventFresh && sceneEvent ? sceneEvent.label : 'Giao Liên Dữ Liệu',
   };
+}
+
+export function getCharacterQuickActions(params: {
+  characterId: string;
+  workspace: Workspace;
+  calendarJobs: CalendarPostJob[];
+}): CharacterQuickAction[] {
+  const { characterId, workspace, calendarJobs } = params;
+  const wsJobs = calendarJobs.filter((j) => j.workspaceId === workspace.id);
+  const canEdit = workspace.role !== 'VIEWER';
+  const canAdmin = workspace.role === 'OWNER' || workspace.role === 'ADMIN';
+
+  const firstReviewJob = wsJobs.find((j) => j.status === 'IN_REVIEW');
+  const dueScheduledCount = wsJobs.filter((j) => j.status === 'SCHEDULED').length;
+  const firstFailedJob = wsJobs.find(
+    (j) => j.status === 'PARTIAL_FAILED' || j.status === 'FAILED'
+  );
+  const connectedCount = workspace.channels.filter(
+    (c) => c.status !== 'DISCONNECTED'
+  ).length;
+
+  switch (characterId) {
+    case 'minh-anh':
+      return [
+        {
+          id: 'optimize-now',
+          label: 'Kích hoạt AI 3 lớp ngay',
+          tone: 'primary',
+          disabled: !canEdit,
+          command: { type: 'optimize_ai', section: 'studio' },
+        },
+        {
+          id: 'new-draft',
+          label: 'Soạn bài viết mới',
+          tone: 'secondary',
+          disabled: !canEdit,
+          command: { type: 'new_post', section: 'studio' },
+        },
+        {
+          id: 'quick-pack',
+          label: 'Xuất Gói Đăng Nhanh',
+          tone: 'emerald',
+          command: { type: 'open_quick_pack', section: 'studio' },
+        },
+      ];
+    case 'hoang-nam':
+      return [
+        {
+          id: 'focus-media',
+          label: 'Mở Lưới Vùng An Toàn 9:16',
+          tone: 'primary',
+          command: { type: 'focus_media', section: 'studio' },
+        },
+        {
+          id: 'open-studio',
+          label: 'Vào Xưởng Nội Dung',
+          tone: 'secondary',
+          command: { type: 'open_section', section: 'studio' },
+        },
+      ];
+    case 'thu-ha':
+      return [
+        ...(firstReviewJob && canAdmin
+          ? [
+              {
+                id: 'approve-next',
+                label: 'Duyệt nhanh bài chờ',
+                tone: 'emerald' as const,
+                command: {
+                  type: 'approve_next_post' as const,
+                  postId: firstReviewJob.id,
+                },
+              },
+            ]
+          : []),
+        {
+          id: 'open-calendar',
+          label: 'Mở Lịch Khung Giờ Vàng',
+          tone: 'primary',
+          command: { type: 'open_section', section: 'calendar' },
+        },
+      ];
+    case 'tuan-kiet':
+      return [
+        {
+          id: 'run-due',
+          label:
+            dueScheduledCount > 0
+              ? `Chạy hàng đợi (${dueScheduledCount} lịch)`
+              : 'Quét hàng đợi đến hạn',
+          tone: 'primary',
+          disabled: !canEdit,
+          command: { type: 'run_due_queue', section: 'calendar' },
+        },
+        {
+          id: 'open-cal-list',
+          label: 'Xem Lịch & Hàng Đợi',
+          tone: 'secondary',
+          command: { type: 'open_section', section: 'calendar' },
+        },
+      ];
+    case 'duc-huy':
+      return [
+        ...(canAdmin && connectedCount < 6
+          ? [
+              {
+                id: 'sandbox-all',
+                label: 'Bật Thử nghiệm 1 chạm',
+                tone: 'amber' as const,
+                command: { type: 'one_click_sandbox' as const },
+              },
+            ]
+          : []),
+        {
+          id: 'open-channels',
+          label: `Quản lý ${connectedCount}/6 Trạm Kênh`,
+          tone: 'primary',
+          command: { type: 'open_section', section: 'channels' },
+        },
+      ];
+    case 'ngoc-lan':
+      return [
+        ...(firstFailedJob && canEdit
+          ? [
+              {
+                id: 'retry-failed',
+                label: 'Thử lại chỉ các kênh lỗi',
+                tone: 'rose' as const,
+                command: {
+                  type: 'retry_failed_top' as const,
+                  postId: firstFailedJob.id,
+                },
+              },
+            ]
+          : []),
+        {
+          id: 'open-logs',
+          label: 'Mở Trung Tâm Nhật Ký',
+          tone: 'primary',
+          command: { type: 'open_section', section: 'logs' },
+        },
+      ];
+    case 'quoc-bao':
+      return [
+        ...(canAdmin
+          ? [
+              {
+                id: 'toggle-env',
+                label:
+                  workspace.environmentMode === 'SANDBOX'
+                    ? 'Chuyển sang Chạy Thực tế'
+                    : 'Về chế độ Thử nghiệm',
+                tone:
+                  workspace.environmentMode === 'SANDBOX'
+                    ? ('emerald' as const)
+                    : ('amber' as const),
+                command: { type: 'toggle_env_mode' as const },
+              },
+            ]
+          : []),
+        {
+          id: 'open-billing',
+          label: 'Mở Văn Phòng Điều Hành',
+          tone: 'primary' as const,
+          command: { type: 'open_section' as const, section: 'billing' as const },
+        },
+      ];
+    case 'thao-vy':
+      return [
+        {
+          id: 'open-team-billing',
+          label: 'Quản lý Đội ngũ & Gói cước',
+          tone: 'primary',
+          command: { type: 'open_section', section: 'billing' },
+        },
+      ];
+    default:
+      return [];
+  }
 }

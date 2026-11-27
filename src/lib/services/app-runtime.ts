@@ -2241,7 +2241,10 @@ export const appRuntime = {
     return logs.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(toOmniLog);
   },
 
-  async runDueCronJobs(nowIso?: string): Promise<{
+  async runDueCronJobs(
+    nowIso?: string,
+    workspaceId?: string
+  ): Promise<{
     processed: number;
     succeeded: number;
     retrying: number;
@@ -2250,8 +2253,7 @@ export const appRuntime = {
   }> {
     const { repo, scheduler } = getRuntime();
     const now = nowIso ? new Date(nowIso) : new Date();
-    const res = await scheduler.runDueJobs({ now, limit: 50 });
-
+    const res = await scheduler.runDueJobs({ now, limit: 50, workspaceId });
     const jobs: PublishJob[] = [];
     for (const j of res.jobs) {
       const acc = await repo.findConnectedAccountById(j.workspaceId, j.accountId);

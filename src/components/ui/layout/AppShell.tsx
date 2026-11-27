@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   CalendarDays,
@@ -14,6 +14,7 @@ import {
   Layers,
   LogOut,
   Menu,
+  Monitor,
   Moon,
   Pause,
   PenTool,
@@ -42,10 +43,20 @@ import {
   type CameraViewMode,
   type LightingMode,
 } from '@/components/three/Campus3DViewport';
+import { Studio2DCanvas } from '@/components/three/Studio2DCanvas';
+import {
+  RENDER_MODE_LABELS,
+  RENDER_MODE_STORAGE_KEY,
+  readRenderEnvironment,
+  resolveRenderMode,
+  type ResolvedRenderMode,
+  type StudioRenderMode,
+} from '@/components/three/renderPreferences';
 import {
   ROOM_3D_MAP,
   deriveWorldSimulationState,
   type SceneActivityEvent,
+  type WorldActionCommand,
 } from '@/components/three/worldConfig';
 
 interface AppShellProps {
@@ -55,6 +66,9 @@ interface AppShellProps {
   activeSection: AppSection;
   calendarJobs?: CalendarPostJob[];
   sceneEvent?: SceneActivityEvent | null;
+  selectedCharId?: string | null;
+  onSelectCharId?: (charId: string | null) => void;
+  onWorldAction?: (command: WorldActionCommand) => void;
   onSelectSection: (section: AppSection) => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onCreateWorkspace: (name: string) => void;
@@ -127,6 +141,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   activeSection,
   calendarJobs = [],
   sceneEvent = null,
+  selectedCharId = null,
+  onSelectCharId,
+  onWorldAction,
   onSelectSection,
   onSelectWorkspace,
   onCreateWorkspace,
@@ -139,12 +156,59 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
 
-  // Điều khiển thế giới 3D
+  // Điều khiển thế giới 3D & Chế độ hiển thị (Tự động / 3D Đầy đủ / 3D Tiết kiệm / Studio 2D)
   const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>('room');
   const [lightingMode, setLightingMode] = useState<LightingMode>('day');
   const [motionPaused, setMotionPaused] = useState(false);
   const [hudCollapsed, setHudCollapsed] = useState(false);
+  const [renderPreference, setRenderPreference] = useState<StudioRenderMode>('auto');
+  const [resolvedRenderMode, setResolvedRenderMode] =
+    useState<ResolvedRenderMode>('3d-high');
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(
+        RENDER_MODE_STORAGE_KEY
+      ) as StudioRenderMode | null;
+      if (
+        saved === 'auto' ||
+        saved === '3d-high' ||
+        saved === '3d-lite' ||
+        saved === '2d-classic'
+      ) {
+        setRenderPreference(saved);
+      }
+    } catch {
+      // Bỏ qua nếu localStorage bị khóa
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncMode = () => {
+      const env = readRenderEnvironment();
+      const next = resolveRenderMode(renderPreference, env);
+      setResolvedRenderMode(next);
+      if (!env.webglSupported && renderPreference !== '2d-classic') {
+        setFallbackNotice(
+          'Trình duyệt hiện tại không bật WebGL nên đã tự động chuyển sang Studio 2D Kinh Điển.'
+        );
+      }
+    };
+    syncMode();
+    window.addEventListener('resize', syncMode);
+    return () => window.removeEventListener('resize', syncMode);
+  }, [renderPreference]);
+
+  const handleChangeRenderMode = (nextPref: StudioRenderMode) => {
+    setRenderPreference(nextPref);
+    setFallbackNotice(null);
+    try {
+      window.localStorage.setItem(RENDER_MODE_STORAGE_KEY, nextPref);
+    } catch {
+      // Bỏ qua
+    }
+  };
   const planSpec = PLAN_SPECS[activeWorkspace.plan];
   const isSandbox = activeWorkspace.environmentMode === 'SANDBOX';
   const canSwitchEnv =
@@ -330,22 +394,34 @@ export const AppShell: React.FC<AppShellProps> = ({
             </span>
           </div>
           <div className="space-y-1.5">
-            {activeRoomChars.map((ch) => (
-              <div
-                key={ch.id}
-                className="rounded-lg bg-white/85 px-2.5 py-1.5 border border-white text-[11px]"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-bold text-slate-900">{ch.name}</span>
-                  <span className="text-[10px] font-medium text-indigo-600">
-                    {ch.roleTitle}
-                  </span>
-                </div>
-                <p className="text-[10.5px] text-slate-600 mt-0.5 leading-snug">
-                  {ch.statusText}
-                </p>
-              </div>
-            ))}
+            {activeRoomChars.map((ch) => {
+              const isSelected = selectedCharId === ch.id;
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectCharId?.(isSelected ? null : ch.id);
+                    setMobileDrawerOpen(false);
+                  }}
+                  className={`w-full text-left rounded-lg px-2.5 py-1.5 border text-[11px] transition cursor-pointer ${
+                    isSelected
+                      ? 'bg-white border-indigo-500 ring-2 ring-indigo-400/40 shadow-xs'
+                      : 'bg-white/85 border-white hover:border-indigo-300 hover:bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold text-slate-900">{ch.name}</span>
+                    <span className="text-[10px] font-medium text-indigo-600">
+                      {ch.roleTitle}
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] text-slate-600 mt-0.5 leading-snug">
+                    {ch.statusText}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -413,18 +489,42 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   return (
     <div className="relative min-h-screen overflow-hidden text-slate-900">
-      {/* 1. Thế giới 3D toàn màn hình với 5 phòng thực tế & 8 nhân vật thực hiện nhiệm vụ */}
-      <Campus3DViewport
-        activeSection={activeSection}
-        workspace={activeWorkspace}
-        calendarJobs={calendarJobs}
-        sceneEvent={sceneEvent}
-        cameraViewMode={cameraViewMode}
-        lightingMode={lightingMode}
-        motionPaused={motionPaused}
-        hudCollapsed={hudCollapsed}
-        onSelectSection={handleRoomSelect}
-      />
+      {/* 1. Thế giới Không Gian 3D (hoặc Studio 2D Kinh Điển khi chế độ nhẹ / dự phòng) */}
+      {resolvedRenderMode === '2d-classic' ? (
+        <Studio2DCanvas
+          activeSection={activeSection}
+          workspace={activeWorkspace}
+          calendarJobs={calendarJobs}
+          sceneEvent={sceneEvent}
+          lightingMode={lightingMode}
+          selectedCharId={selectedCharId}
+          fallbackNotice={fallbackNotice}
+          onSelectSection={handleRoomSelect}
+          onSelectCharId={onSelectCharId}
+          onWorldAction={onWorldAction}
+          onRetry3D={() => handleChangeRenderMode('3d-lite')}
+        />
+      ) : (
+        <Campus3DViewport
+          activeSection={activeSection}
+          workspace={activeWorkspace}
+          calendarJobs={calendarJobs}
+          sceneEvent={sceneEvent}
+          cameraViewMode={cameraViewMode}
+          lightingMode={lightingMode}
+          motionPaused={motionPaused}
+          hudCollapsed={hudCollapsed}
+          qualityMode={resolvedRenderMode}
+          selectedCharId={selectedCharId}
+          onSelectSection={handleRoomSelect}
+          onSelectCharId={onSelectCharId}
+          onWorldAction={onWorldAction}
+          onWebglFallback={(reason) => {
+            setFallbackNotice(reason);
+            setRenderPreference('2d-classic');
+          }}
+        />
+      )}
 
       {/* 2. Khung HUD Kính Nổi trên nền 3D */}
       <div className="relative z-20 min-h-screen flex flex-col lg:flex-row pointer-events-none">
@@ -486,22 +586,64 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </div>
               </div>
 
-              {/* Bộ nút điều khiển Thế Giới 3D + Chế độ Sandbox/Live */}
+              {/* Bộ nút điều khiển Thế Giới 3D + Chế độ Hiển Thị + Sandbox/Live */}
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCameraViewMode((m) => (m === 'room' ? 'overview' : 'room'))
-                  }
-                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                    cameraViewMode === 'overview'
-                      ? 'border-indigo-500 bg-indigo-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Compass className="w-3.5 h-3.5" />
-                  <span>{cameraViewMode === 'overview' ? 'Vào phòng 3D' : 'Toàn cảnh 3D'}</span>
-                </button>
+                <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">
+                  <Monitor className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <select
+                    aria-label="Chế độ hiển thị không gian"
+                    value={renderPreference}
+                    onChange={(e) =>
+                      handleChangeRenderMode(e.target.value as StudioRenderMode)
+                    }
+                    className="bg-transparent text-[11px] font-semibold text-slate-800 focus:outline-none cursor-pointer"
+                  >
+                    <option value="auto">
+                      {RENDER_MODE_LABELS.auto} (
+                      {resolvedRenderMode === '3d-high'
+                        ? '3D Đầy Đủ'
+                        : resolvedRenderMode === '3d-lite'
+                          ? '3D Tiết Kiệm'
+                          : '2D'}
+                      )
+                    </option>
+                    <option value="3d-high">{RENDER_MODE_LABELS['3d-high']}</option>
+                    <option value="3d-lite">{RENDER_MODE_LABELS['3d-lite']}</option>
+                    <option value="2d-classic">{RENDER_MODE_LABELS['2d-classic']}</option>
+                  </select>
+                </div>
+
+                {resolvedRenderMode !== '2d-classic' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCameraViewMode((m) => (m === 'room' ? 'overview' : 'room'))
+                      }
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                        cameraViewMode === 'overview'
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Compass className="w-3.5 h-3.5" />
+                      <span>{cameraViewMode === 'overview' ? 'Vào phòng 3D' : 'Toàn cảnh 3D'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setMotionPaused((p) => !p)}
+                      title={motionPaused ? 'Tiếp tục chuyển động 3D' : 'Tạm dừng chuyển động 3D'}
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      {motionPaused ? (
+                        <Play className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Pause className="w-3.5 h-3.5 text-slate-600" />
+                      )}
+                    </button>
+                  </>
+                )}
 
                 <button
                   type="button"
@@ -523,19 +665,6 @@ export const AppShell: React.FC<AppShellProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setMotionPaused((p) => !p)}
-                  title={motionPaused ? 'Tiếp tục chuyển động 3D' : 'Tạm dừng chuyển động 3D'}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  {motionPaused ? (
-                    <Play className="w-3.5 h-3.5 text-emerald-600" />
-                  ) : (
-                    <Pause className="w-3.5 h-3.5 text-slate-600" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
                   onClick={() => setHudCollapsed((c) => !c)}
                   className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
                     hudCollapsed
@@ -551,7 +680,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   ) : (
                     <>
                       <EyeOff className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Ngắm Trọn 3D</span>
+                      <span className="hidden sm:inline">Ngắm Trọn Không Gian</span>
                     </>
                   )}
                 </button>

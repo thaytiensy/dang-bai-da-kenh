@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { FlaskConical, Radio, RefreshCw, X } from 'lucide-react';
 import type {
   AppSection,
   CalendarPostJob,
@@ -15,16 +16,21 @@ import {
   ROOM_3D_LIST,
   ROOM_3D_MAP,
   deriveWorldSimulationState,
+  getCharacterQuickActions,
   getCourierWaypointsForEvent,
   type CharacterLiveState,
   type SceneActivityEvent,
+  type WorldActionCommand,
 } from './worldConfig';
 import {
   animateCharacterRig,
   buildCampusWorld,
+  disposeCampusWorld,
   syncWorldWithWorkspaceData,
   type CampusWorldHandle,
 } from './sceneBuilders';
+import { getRenderQualityConfig } from './renderPreferences';
+import { CHANNEL_META } from '@/utils/channelRules';
 
 export type CameraViewMode = 'room' | 'overview';
 export type LightingMode = 'day' | 'night';
@@ -38,9 +44,25 @@ interface Campus3DViewportProps {
   lightingMode: LightingMode;
   motionPaused: boolean;
   hudCollapsed: boolean;
+  qualityMode: '3d-high' | '3d-lite';
+  selectedCharId?: string | null;
   onSelectSection: (section: AppSection) => void;
+  onSelectCharId?: (charId: string | null) => void;
   onInspectCharacter?: (character: CharacterLiveState | null) => void;
+  onWorldAction?: (command: WorldActionCommand) => void;
+  onWebglFallback?: (reason: string) => void;
 }
+
+const ACTION_BTN_CLS: Record<
+  'primary' | 'secondary' | 'amber' | 'emerald' | 'rose',
+  string
+> = {
+  primary: 'bg-indigo-600 text-white hover:bg-indigo-500 border-indigo-500',
+  secondary: 'bg-white/15 text-white hover:bg-white/25 border-white/25',
+  amber: 'bg-amber-500 text-slate-950 hover:bg-amber-400 border-amber-400',
+  emerald: 'bg-emerald-600 text-white hover:bg-emerald-500 border-emerald-500',
+  rose: 'bg-rose-600 text-white hover:bg-rose-500 border-rose-500',
+};
 
 export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
   activeSection,
@@ -51,8 +73,13 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
   lightingMode,
   motionPaused,
   hudCollapsed,
+  qualityMode,
+  selectedCharId: externalSelectedCharId,
   onSelectSection,
+  onSelectCharId,
   onInspectCharacter,
+  onWorldAction,
+  onWebglFallback,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<CampusWorldHandle | null>(null);
@@ -74,8 +101,18 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
   });
 
   const [webglError, setWebglError] = useState(false);
-  const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
+  const [internalCharId, setInternalCharId] = useState<string | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<ChannelId | null>(null);
+
+  const selectedCharId =
+    externalSelectedCharId !== undefined ? externalSelectedCharId : internalCharId;
+
+  const updateSelectedCharId = (nextId: string | null) => {
+    setInternalCharId(nextId);
+    onSelectCharId?.(nextId);
+  };
+
+  const qualityCfg = useMemo(() => getRenderQualityConfig(qualityMode), [qualityMode]);
 
   const simState = useMemo(
     () =>
@@ -106,7 +143,13 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
   const onInspectCharacterRef = useRef(onInspectCharacter);
   onInspectCharacterRef.current = onInspectCharacter;
 
-  // Khởi tạo WebGL + Three.js Scene
+  const onSelectCharIdRef = useRef(onSelectCharId);
+  onSelectCharIdRef.current = onSelectCharId;
+
+  const onWebglFallbackRef = useRef(onWebglFallback);
+  onWebglFallbackRef.current = onWebglFallback;
+
+  // Khởi tạo WebGL + Three.js Scene theo cấu hình hiệu năng (3D Đầy Đủ / 3D Tiết Kiệm)
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -114,21 +157,26 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        powerPreference: 'high-performance',
+        antialias: qualityCfg.antialias,
+        powerPreference: qualityMode === '3d-lite' ? 'low-power' : 'high-performance',
       });
     } catch {
       setWebglError(true);
+      onWebglFallbackRef.current?.(
+        'Thiết bị không hỗ trợ WebGL hoặc trình duyệt đang chặn đồ họa 3D — đã tự động chuyển sang Studio 2D Kinh Điển.'
+      );
       return;
     }
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qualityCfg.maxPixelRatio));
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = qualityCfg.shadows;
+    if (qualityCfg.shadows) {
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     container.appendChild(renderer.domElement);
@@ -145,7 +193,7 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
+    controls.dampingFactor = 0.08;
     controls.minDistance = 5.5;
     controls.maxDistance = 38;
     controls.maxPolarAngle = Math.PI / 2.15;
@@ -169,15 +217,17 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
 
     const sun = new THREE.DirectionalLight('#fffbeb', 1.45);
     sun.position.set(16, 24, 14);
-    sun.castShadow = true;
-    sun.shadow.mapSize.width = 2048;
-    sun.shadow.mapSize.height = 2048;
-    sun.shadow.camera.near = 2;
-    sun.shadow.camera.far = 65;
-    sun.shadow.camera.left = -22;
-    sun.shadow.camera.right = 22;
-    sun.shadow.camera.top = 18;
-    sun.shadow.camera.bottom = -18;
+    if (qualityCfg.shadows) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.width = qualityCfg.shadowMapSize;
+      sun.shadow.mapSize.height = qualityCfg.shadowMapSize;
+      sun.shadow.camera.near = 2;
+      sun.shadow.camera.far = 65;
+      sun.shadow.camera.left = -22;
+      sun.shadow.camera.right = 22;
+      sun.shadow.camera.top = 18;
+      sun.shadow.camera.bottom = -18;
+    }
     scene.add(sun);
     sunLightRef.current = sun;
 
@@ -192,14 +242,18 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let pointerDownPos = { x: 0, y: 0 };
+    let isPointerDragging = false;
+    let lastHoverCheckMs = 0;
 
     const onPointerDown = (ev: PointerEvent) => {
       pointerDownPos = { x: ev.clientX, y: ev.clientY };
+      isPointerDragging = true;
     };
 
     const onPointerUp = (ev: PointerEvent) => {
+      isPointerDragging = false;
       const dist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
-      if (dist > 6) return; // Đang kéo xoay camera, không tính là click chọn
+      if (dist > 6) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -208,7 +262,8 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(world.clickableMeshes, true);
       if (!hits.length) {
-        setSelectedCharId(null);
+        setInternalCharId(null);
+        onSelectCharIdRef.current?.(null);
         setSelectedChannel(null);
         onInspectCharacterRef.current?.(null);
         return;
@@ -231,7 +286,8 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
 
       if (pickedMeta.kind === 'character') {
         const found = simRef.current.characters.find((c) => c.id === pickedMeta.id) ?? null;
-        setSelectedCharId(pickedMeta.id);
+        setInternalCharId(pickedMeta.id);
+        onSelectCharIdRef.current?.(pickedMeta.id);
         setSelectedChannel(null);
         onInspectCharacterRef.current?.(found);
         if (found && found.roomId !== activeSectionRef.current) {
@@ -239,18 +295,25 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
         }
       } else if (pickedMeta.kind === 'channel') {
         setSelectedChannel(pickedMeta.id as ChannelId);
-        setSelectedCharId(null);
+        setInternalCharId(null);
+        onSelectCharIdRef.current?.(null);
         if (activeSectionRef.current !== 'channels') {
           onSelectSectionRef.current('channels');
         }
       } else if (pickedMeta.kind === 'room') {
-        setSelectedCharId(null);
+        setInternalCharId(null);
+        onSelectCharIdRef.current?.(null);
         setSelectedChannel(null);
         onSelectSectionRef.current(pickedMeta.id as AppSection);
       }
     };
 
     const onPointerMove = (ev: PointerEvent) => {
+      if (!qualityCfg.enablePointerMoveRaycast || isPointerDragging) return;
+      const now = performance.now();
+      if (now - lastHoverCheckMs < 65) return;
+      lastHoverCheckMs = now;
+
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
@@ -259,9 +322,20 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
       renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
     };
 
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      setWebglError(true);
+      onWebglFallbackRef.current?.(
+        'Ngữ cảnh đồ họa 3D bị gián đoạn — đã tự động chuyển về Studio 2D Kinh Điển.'
+      );
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
-    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    if (qualityCfg.enablePointerMoveRaycast) {
+      renderer.domElement.addEventListener('pointermove', onPointerMove);
+    }
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
     // ResizeObserver mượt mà
     const ro = new ResizeObserver(() => {
@@ -274,11 +348,14 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
     });
     ro.observe(container);
 
-    // Vòng lặp hoạt họa 60 FPS + chiếu nhãn 3D->2D
+    // Vector dùng lại trong mỗi frame — tránh cấp phát bộ nhớ GC mỗi khung hình
     const tempVec = new THREE.Vector3();
+    const tmpTowerPos = new THREE.Vector3();
     let rafId = 0;
-    const clock = new THREE.Clock();
+    let lastFrameMs = performance.now();
+    const minFrameMs = qualityCfg.targetFps < 60 ? 1000 / qualityCfg.targetFps : 0;
     let elapsed = 0;
+    let isTabHidden = typeof document !== 'undefined' ? document.hidden : false;
 
     const projectToElement = (anchor: THREE.Object3D, key: string, visible = true) => {
       const el = labelElsRef.current.get(key);
@@ -305,17 +382,23 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
       el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%)`;
     };
 
-    const tick = () => {
+    const tick = (nowMs: number) => {
       rafId = requestAnimationFrame(tick);
-      const delta = Math.min(clock.getDelta(), 0.05);
+      if (isTabHidden) return;
+
+      const dtMs = nowMs - lastFrameMs;
+      if (minFrameMs > 0 && dtMs < minFrameMs) return;
+      lastFrameMs = nowMs;
+
+      const delta = Math.min(dtMs / 1000, 0.08);
       if (!motionPausedRef.current) {
         elapsed += delta;
       }
 
       // 1. Bay camera mượt mà tới phòng được chọn
       if (flyTargetRef.current.active) {
-        camera.position.lerp(flyTargetRef.current.pos, 0.065);
-        controls.target.lerp(flyTargetRef.current.lookAt, 0.085);
+        camera.position.lerp(flyTargetRef.current.pos, 0.08);
+        controls.target.lerp(flyTargetRef.current.lookAt, 0.1);
         if (
           camera.position.distanceTo(flyTargetRef.current.pos) < 0.08 &&
           controls.target.distanceTo(flyTargetRef.current.lookAt) < 0.06
@@ -376,17 +459,18 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
       world.courier.parcel.visible = sim.courierActive;
       projectToElement(world.courier.labelAnchor, 'courier', sim.courierActive);
 
-      // 5. Chiếu nhãn biển phòng & cột kênh
+      // 5. Chiếu nhãn biển phòng & cột kênh (dùng tmpTowerPos tái sử dụng)
       ROOM_3D_LIST.forEach((r) => {
         projectToElement(world.rooms[r.id].signAnchor, `room:${r.id}`, true);
       });
       CHANNEL_TOWER_CONFIG.forEach((ch) => {
         const tower = world.channelTowers.get(ch.channel);
         if (tower) {
+          tower.root.getWorldPosition(tmpTowerPos);
           projectToElement(
             tower.labelAnchor,
             `channel:${ch.channel}`,
-            activeSectionRef.current === 'channels' || camera.position.distanceTo(tower.root.getWorldPosition(new THREE.Vector3())) < 18
+            activeSectionRef.current === 'channels' || camera.position.distanceTo(tmpTowerPos) < 18
           );
         }
       });
@@ -394,23 +478,36 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
       renderer.render(scene, camera);
     };
 
-    tick();
+    const onVisibilityChange = () => {
+      isTabHidden = document.hidden;
+      if (!isTabHidden) {
+        lastFrameMs = performance.now();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       ro.disconnect();
       controls.removeEventListener('start', stopAutoFly);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
-      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      if (qualityCfg.enablePointerMoveRaycast) {
+        renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      }
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
+      disposeCampusWorld(world);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [qualityMode]);
 
   // Đồng bộ dữ liệu Workspace / Lịch đăng / Kênh vào các mô hình 3D
   useEffect(() => {
@@ -422,7 +519,6 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
   useEffect(() => {
     const isOverview = cameraViewMode === 'overview';
     const targetRoom = ROOM_3D_MAP[activeSection];
-    // Khi HUD đang mở bên phải trên màn hình rộng, lệch lookAt nhẹ để phòng nằm rõ bên trái khung 3D
     const hudShiftX = !isOverview && !hudCollapsed ? 1.8 : 0;
 
     if (isOverview) {
@@ -486,6 +582,20 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
   };
 
   const selectedChar = simState.characters.find((c) => c.id === selectedCharId) ?? null;
+  const selectedCharActions = useMemo(() => {
+    if (!selectedChar) return [];
+    return getCharacterQuickActions({
+      characterId: selectedChar.id,
+      workspace,
+      calendarJobs,
+    });
+  }, [selectedChar, workspace, calendarJobs]);
+
+  const selectedConn = selectedChannel
+    ? workspace.channels.find((c) => c.channel === selectedChannel) ?? null
+    : null;
+  const canManageChannels =
+    workspace.role === 'OWNER' || workspace.role === 'ADMIN';
 
   if (webglError) {
     return (
@@ -544,7 +654,7 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
               ref={setLabelRef(`char:${ch.id}`)}
               type="button"
               onClick={() => {
-                setSelectedCharId(ch.id);
+                updateSelectedCharId(ch.id);
                 setSelectedChannel(null);
                 onInspectCharacter?.(ch);
                 if (ch.roomId !== activeSection) {
@@ -589,6 +699,7 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
               type="button"
               onClick={() => {
                 setSelectedChannel(cfg.channel);
+                updateSelectedCharId(null);
                 if (activeSection !== 'channels') onSelectSection('channels');
               }}
               style={{ opacity: 0 }}
@@ -614,27 +725,160 @@ export const Campus3DViewport: React.FC<Campus3DViewportProps> = ({
         </div>
       </div>
 
-      {/* Thẻ chi tiết khi người dùng bấm chọn trực tiếp một nhân vật trong không gian 3D */}
+      {/* Bảng lệnh tương tác nhanh khi chọn Nhân Vật trong không gian 3D */}
       {selectedChar && (
-        <div className="fixed bottom-20 left-4 z-30 max-w-xs rounded-2xl border border-white/60 bg-slate-900/90 text-white p-3.5 shadow-2xl backdrop-blur-xl">
+        <div className="fixed bottom-20 left-4 z-30 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-white/60 bg-slate-900/92 text-white p-3.5 shadow-2xl backdrop-blur-xl">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <p className="text-xs font-bold text-indigo-300">{selectedChar.roleTitle}</p>
+              <p className="text-[11px] font-bold text-indigo-300">{selectedChar.roleTitle}</p>
               <h4 className="text-sm font-bold">{selectedChar.name}</h4>
             </div>
             <button
               type="button"
               onClick={() => {
-                setSelectedCharId(null);
+                updateSelectedCharId(null);
                 onInspectCharacter?.(null);
               }}
-              className="rounded-lg px-2 py-0.5 text-[11px] bg-white/10 hover:bg-white/20 cursor-pointer"
+              aria-label="Đóng thẻ nhân vật"
+              className="rounded-lg p-1 bg-white/10 hover:bg-white/20 cursor-pointer"
             >
-              Đóng
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
           <p className="mt-2 text-xs font-semibold text-emerald-300">{selectedChar.statusText}</p>
           <p className="mt-1 text-[11px] text-slate-300 leading-relaxed">{selectedChar.taskDetail}</p>
+
+          {selectedCharActions.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {selectedCharActions.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  disabled={act.disabled}
+                  onClick={() => onWorldAction?.(act.command)}
+                  className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-45 cursor-pointer ${ACTION_BTN_CLS[act.tone]}`}
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bảng lệnh tương tác nhanh khi bấm vào Cột Sóng Kênh 3D */}
+      {selectedChannel && selectedConn && (
+        <div className="fixed bottom-20 left-4 z-30 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-emerald-400/60 bg-slate-900/92 text-white p-3.5 shadow-2xl backdrop-blur-xl">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-bold text-emerald-300">
+                Trạm Sóng Kênh · {CHANNEL_META[selectedChannel].wave}
+              </p>
+              <h4 className="text-sm font-bold">{CHANNEL_META[selectedChannel].label}</h4>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedChannel(null)}
+              aria-label="Đóng thẻ kênh"
+              className="rounded-lg p-1 bg-white/10 hover:bg-white/20 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <p className="mt-2 text-xs text-slate-200">
+            Trạng thái:{' '}
+            <strong className="text-emerald-300">
+              {selectedConn.status === 'DISCONNECTED'
+                ? 'Chưa kết nối'
+                : selectedConn.status === 'SANDBOX'
+                  ? 'Đang bật Thử nghiệm'
+                  : 'Đang phát sóng Thực tế'}
+            </strong>
+          </p>
+          <p className="mt-1 text-[11px] text-slate-300">
+            {selectedConn.displayName} ({selectedConn.handle})
+          </p>
+
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {selectedConn.status === 'DISCONNECTED' ? (
+              <>
+                <button
+                  type="button"
+                  disabled={!canManageChannels}
+                  onClick={() =>
+                    onWorldAction?.({
+                      type: 'connect_channel_sandbox',
+                      channel: selectedChannel,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-45 cursor-pointer"
+                >
+                  <FlaskConical className="w-3 h-3" />
+                  <span>Bật Thử nghiệm</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canManageChannels}
+                  onClick={() =>
+                    onWorldAction?.({
+                      type: 'connect_channel_live',
+                      channel: selectedChannel,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-500 bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-45 cursor-pointer"
+                >
+                  <Radio className="w-3 h-3" />
+                  <span>Kết nối Thực tế</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={!canManageChannels}
+                  onClick={() =>
+                    onWorldAction?.({
+                      type:
+                        selectedConn.status === 'SANDBOX'
+                          ? 'connect_channel_sandbox'
+                          : 'connect_channel_live',
+                      channel: selectedChannel,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-500 bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-45 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Làm mới đồng bộ</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canManageChannels}
+                  onClick={() =>
+                    onWorldAction?.({
+                      type: 'disconnect_channel',
+                      channel: selectedChannel,
+                    })
+                  }
+                  className="rounded-xl border border-rose-500 bg-rose-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-rose-500 disabled:opacity-45 cursor-pointer"
+                >
+                  Ngắt kết nối
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                onWorldAction?.({
+                  type: 'select_channel_preview',
+                  channel: selectedChannel,
+                  section: 'studio',
+                })
+              }
+              className="rounded-xl border border-white/25 bg-white/15 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-white/25 cursor-pointer"
+            >
+              Xem trước trên Xưởng
+            </button>
+          </div>
         </div>
       )}
     </div>

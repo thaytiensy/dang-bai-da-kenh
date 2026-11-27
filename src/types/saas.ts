@@ -188,6 +188,7 @@ export interface PublishLogStep {
 }
 
 export interface ChannelJobResult {
+  jobId?: string;
   channel: ChannelId;
   status: 'PENDING' | 'PUBLISHING' | 'PUBLISHED' | 'FAILED';
   mode: EnvironmentMode;

@@ -4,8 +4,14 @@ import {
   NHAN_VAT_3D,
   ROOM_3D_LIST,
   deriveWorldSimulationState,
+  getCharacterQuickActions,
   getCourierWaypointsForEvent,
 } from '@/components/three/worldConfig';
+import {
+  detectOptimalRenderMode,
+  getRenderQualityConfig,
+  resolveRenderMode,
+} from '@/components/three/renderPreferences';
 import type { CalendarPostJob, Workspace } from '@/types/saas';
 
 const sampleWorkspace: Workspace = {
@@ -127,5 +133,104 @@ describe('3D World Simulation & Room Mapping', () => {
   it('returns multi-room courier waypoints for real-time publishing & retry events', () => {
     expect(getCourierWaypointsForEvent('publish_now').length).toBeGreaterThanOrEqual(4);
     expect(getCourierWaypointsForEvent('retry_failed').length).toBeGreaterThanOrEqual(4);
+    expect(getCourierWaypointsForEvent('run_due_queue').length).toBeGreaterThanOrEqual(4);
+    expect(getCourierWaypointsForEvent('approve_post').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('generates role-aware Vietnamese quick actions for characters in 3D/2D scenes', () => {
+    const ownerActionsMinhAnh = getCharacterQuickActions({
+      characterId: 'minh-anh',
+      workspace: sampleWorkspace,
+      calendarJobs: sampleJobs,
+    });
+    expect(ownerActionsMinhAnh.map((a) => a.command.type)).toEqual([
+      'optimize_ai',
+      'new_post',
+      'open_quick_pack',
+    ]);
+    expect(ownerActionsMinhAnh[0]?.disabled).toBe(false);
+
+    const ownerActionsNgocLan = getCharacterQuickActions({
+      characterId: 'ngoc-lan',
+      workspace: sampleWorkspace,
+      calendarJobs: sampleJobs,
+    });
+    expect(ownerActionsNgocLan.some((a) => a.command.type === 'retry_failed_top')).toBe(
+      true
+    );
+
+    const viewerWorkspace: Workspace = { ...sampleWorkspace, role: 'VIEWER' };
+    const viewerActionsMinhAnh = getCharacterQuickActions({
+      characterId: 'minh-anh',
+      workspace: viewerWorkspace,
+      calendarJobs: sampleJobs,
+    });
+    expect(viewerActionsMinhAnh.find((a) => a.command.type === 'optimize_ai')?.disabled).toBe(
+      true
+    );
+
+    const viewerActionsQuocBao = getCharacterQuickActions({
+      characterId: 'quoc-bao',
+      workspace: viewerWorkspace,
+      calendarJobs: sampleJobs,
+    });
+    expect(viewerActionsQuocBao.map((a) => a.command.type)).toEqual(['open_section']);
+  });
+
+  it('auto-detects optimal 3D/2D render mode and enforces WebGL fallback safely', () => {
+    expect(
+      detectOptimalRenderMode({
+        viewportWidth: 1440,
+        hardwareConcurrency: 8,
+        deviceMemory: 8,
+        prefersReducedMotion: false,
+        webglSupported: true,
+      })
+    ).toBe('3d-high');
+
+    expect(
+      detectOptimalRenderMode({
+        viewportWidth: 390,
+        hardwareConcurrency: 8,
+        deviceMemory: 8,
+        prefersReducedMotion: false,
+        webglSupported: true,
+      })
+    ).toBe('3d-lite');
+
+    expect(
+      detectOptimalRenderMode({
+        viewportWidth: 1440,
+        hardwareConcurrency: 2,
+        deviceMemory: 4,
+        prefersReducedMotion: false,
+        webglSupported: true,
+      })
+    ).toBe('3d-lite');
+
+    expect(
+      detectOptimalRenderMode({
+        viewportWidth: 1440,
+        hardwareConcurrency: 8,
+        deviceMemory: 8,
+        prefersReducedMotion: true,
+        webglSupported: true,
+      })
+    ).toBe('2d-classic');
+
+    expect(
+      resolveRenderMode('3d-high', {
+        viewportWidth: 1440,
+        hardwareConcurrency: 8,
+        deviceMemory: 8,
+        prefersReducedMotion: false,
+        webglSupported: false,
+      })
+    ).toBe('2d-classic');
+
+    const liteCfg = getRenderQualityConfig('3d-lite');
+    expect(liteCfg.shadows).toBe(false);
+    expect(liteCfg.targetFps).toBe(30);
+    expect(liteCfg.maxPixelRatio).toBe(1);
   });
 });

@@ -3,20 +3,33 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { animateCharacterRig, createCharacterRig } from './sceneBuilders';
+import { animateCharacterRig, createCharacterRig, disposeObjectTree } from './sceneBuilders';
+import { getRenderQualityConfig } from './renderPreferences';
 import { CHANNEL_TOWER_CONFIG } from './worldConfig';
 
-export const AuthReception3D: React.FC = () => {
+interface AuthReception3DProps {
+  qualityMode?: '3d-high' | '3d-lite' | '2d-classic';
+}
+
+export const AuthReception3D: React.FC<AuthReception3DProps> = ({
+  qualityMode = '3d-high',
+}) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
 
   useEffect(() => {
+    if (qualityMode === '2d-classic') return;
     const container = containerRef.current;
     if (!container) return;
 
+    const qualityCfg = getRenderQualityConfig(qualityMode);
+
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: qualityCfg.antialias,
+        powerPreference: qualityMode === '3d-lite' ? 'low-power' : 'high-performance',
+      });
     } catch {
       setWebglError(true);
       return;
@@ -24,10 +37,12 @@ export const AuthReception3D: React.FC = () => {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qualityCfg.maxPixelRatio));
     renderer.setSize(w, h);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = qualityCfg.shadows;
+    if (qualityCfg.shadows) {
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    }
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -187,31 +202,47 @@ export const AuthReception3D: React.FC = () => {
     ro.observe(container);
 
     let rafId = 0;
-    const clock = new THREE.Clock();
-    const tick = () => {
+    let elapsed = 0;
+    let lastMs = performance.now();
+    const minFrameMs = qualityMode === '3d-lite' ? 1000 / 30 : 0;
+    let isTabHidden = typeof document !== 'undefined' ? document.hidden : false;
+
+    const tick = (nowMs: number) => {
       rafId = requestAnimationFrame(tick);
-      const t = clock.getElapsedTime();
-      animateCharacterRig(receptionist, t, true);
-      orbitGroup.rotation.y = t * 0.45;
+      if (isTabHidden) return;
+      const dtMs = nowMs - lastMs;
+      if (minFrameMs > 0 && dtMs < minFrameMs) return;
+      lastMs = nowMs;
+      elapsed += Math.min(dtMs / 1000, 0.08);
+      animateCharacterRig(receptionist, elapsed, true);
+      orbitGroup.rotation.y = elapsed * 0.45;
       controls.update();
       renderer.render(scene, camera);
     };
-    tick();
+
+    const onVisibility = () => {
+      isTabHidden = document.hidden;
+      if (!isTabHidden) lastMs = performance.now();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
       ro.disconnect();
       controls.dispose();
+      disposeObjectTree(scene);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [qualityMode]);
 
-  if (webglError) {
+  if (webglError || qualityMode === '2d-classic') {
     return (
-      <div className="fixed inset-0 z-0 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900" />
+      <div className="fixed inset-0 z-0 bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900" />
     );
   }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -18,6 +18,11 @@ import {
 } from 'lucide-react';
 import { APP_ROUTES } from '@/utils/routes';
 import { AuthReception3D } from '@/components/three/AuthReception3D';
+import {
+  detectOptimalRenderMode,
+  readRenderEnvironment,
+  type ResolvedRenderMode,
+} from '@/components/three/renderPreferences';
 
 interface AuthViewProps {
   initialMode?: 'login' | 'register';
@@ -34,7 +39,11 @@ export const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'login' }) => 
   const [loadingMode, setLoadingMode] = useState<'none' | 'form' | 'demo'>('none');
   const [error, setError] = useState<string | null>(null);
   const [explore3DOnly, setExplore3DOnly] = useState(false);
+  const [renderMode, setRenderMode] = useState<ResolvedRenderMode>('3d-high');
 
+  useEffect(() => {
+    setRenderMode(detectOptimalRenderMode(readRenderEnvironment()));
+  }, []);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -119,18 +128,29 @@ export const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'login' }) => 
   return (
     <div className="relative min-h-screen overflow-hidden flex flex-col justify-center px-4 py-8 sm:px-6 lg:px-8">
       {/* Sảnh Lễ Tân 3D tương tác toàn màn hình */}
-      <AuthReception3D />
+      <AuthReception3D qualityMode={renderMode} />
 
-      {/* Nút chuyển ngắm Sảnh 3D */}
+      {/* Nút chuyển ngắm Sảnh 3D + Chế độ nhẹ 2D */}
       <div className="fixed top-4 right-4 z-30 flex items-center gap-2">
         <button
           type="button"
-          onClick={() => setExplore3DOnly((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-full border border-white/30 bg-slate-900/75 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-md hover:bg-slate-900 cursor-pointer"
+          onClick={() =>
+            setRenderMode((m) => (m === '2d-classic' ? '3d-high' : '2d-classic'))
+          }
+          className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-slate-900/75 px-3 py-1.5 text-xs font-semibold text-slate-200 shadow-lg backdrop-blur-md hover:bg-slate-900 cursor-pointer"
         >
-          <Box className="w-3.5 h-3.5 text-sky-400" />
-          <span>{explore3DOnly ? 'Mở Quầy Đăng Nhập' : 'Ngắm Sảnh Lễ Tân 3D'}</span>
+          <span>{renderMode === '2d-classic' ? 'Bật Nền 3D' : 'Chế độ 2D Nhẹ'}</span>
         </button>
+        {renderMode !== '2d-classic' && (
+          <button
+            type="button"
+            onClick={() => setExplore3DOnly((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/30 bg-slate-900/75 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur-md hover:bg-slate-900 cursor-pointer"
+          >
+            <Box className="w-3.5 h-3.5 text-sky-400" />
+            <span>{explore3DOnly ? 'Mở Quầy Đăng Nhập' : 'Ngắm Sảnh Lễ Tân 3D'}</span>
+          </button>
+        )}
       </div>
 
       {/* Huy hiệu Lễ Tân Khánh Linh ở góc dưới trái */}
