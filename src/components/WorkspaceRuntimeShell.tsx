@@ -37,6 +37,7 @@ import { ContentStudioView, type StudioDraftPayload } from '@/components/ui/stud
 import { CalendarView } from '@/components/ui/calendar/CalendarView';
 import { ChannelsView } from '@/components/ui/channels/ChannelsView';
 import { LogsView } from '@/components/ui/logs/LogsView';
+import type { SceneActivityEvent, SceneEventType } from '@/components/three/worldConfig';
 import { LogsDrawer } from '@/components/ui/logs/LogsDrawer';
 import { TeamBillingView } from '@/components/ui/billing/TeamBillingView';
 
@@ -372,6 +373,17 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
   const [quota, setQuota] = useState<UsageQuota | null>(null);
   const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
   const [members, setMembers] = useState<ApiWorkspaceMember[]>([]);
+  const [sceneEvent, setSceneEvent] = useState<SceneActivityEvent | null>(null);
+
+  const emitSceneEvent = useCallback((type: SceneEventType, label: string, channel?: UiChannelId) => {
+    setSceneEvent({
+      id: Date.now(),
+      type,
+      label,
+      channel,
+      timestamp: Date.now(),
+    });
+  }, []);
   const [posts, setPosts] = useState<MasterPost[]>([]);
   const [jobs, setJobs] = useState<PublishJob[]>([]);
   const [logs, setLogs] = useState<PublishLog[]>([]);
@@ -590,6 +602,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return;
       }
       await loadWorkspaceBundle(workspaceId);
+      emitSceneEvent('switch_workspace', `Chuyển cửa hàng ${json.data.activeWorkspace.name}`);
       showToast(`Đã chuyển sang cửa hàng "${json.data.activeWorkspace.name}".`, 'info');
     } catch {
       showToast('Lỗi khi chuyển không gian làm việc.', 'error');
@@ -676,6 +689,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return;
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('connect_channel', `Bật kênh ${meta.shortLabel}`, channel);
       showToast(
         `Đã kết nối ${meta.label} (${mode === 'SANDBOX' ? 'Chế độ Thử nghiệm' : 'Thực tế'}).`,
         'success'
@@ -701,6 +715,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return;
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('disconnect_channel', `Ngắt kênh ${CHANNEL_META[channel].shortLabel}`, channel);
       showToast(`Đã ngắt kết nối kênh ${CHANNEL_META[channel].shortLabel}.`, 'info');
     } catch {
       showToast('Lỗi khi ngắt kết nối kênh.', 'error');
@@ -744,6 +759,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
     }
 
     await loadWorkspaceBundle(activeWorkspace.id);
+    emitSceneEvent('connect_channel', `Bật ${created} kênh Thử nghiệm`);
     showToast(
       `Đã tạo ${created} kết nối Thử nghiệm cho ${activeWorkspace.name}.`,
       'success'
@@ -768,6 +784,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return;
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('upgrade_plan', `Chuyển gói ${PLAN_LABELS[planTier]}`);
       showToast(
         `Đã chuyển cửa hàng "${activeWorkspaceApi.name}" sang gói ${PLAN_LABELS[planTier]}.`,
         'success'
@@ -866,6 +883,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return;
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('retry_failed', 'Thử lại kênh bị lỗi');
       showToast(
         'Đã thử lại chỉ các kênh bị lỗi (chống đăng trùng).',
         'success'
@@ -925,6 +943,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return null;
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('optimize_ai', 'Tối ưu AI 3 lớp cho 6 kênh');
       return { post: json.data.post as MasterPost };
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Lỗi tối ưu AI 3 lớp.', 'error');
@@ -954,6 +973,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
       });
       const json = await res.json();
       if (!res.ok || !json?.ok) return null;
+      emitSceneEvent('media_upload', `Xử lý ảnh ${file.name}`);
       return {
         assetId: json.data.assetId as string,
         publicUrl: json.data.publicUrl as string,
@@ -994,6 +1014,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return false;
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('schedule_post', `Hẹn lịch ${timeStr} (${dateStr})`);
       const postStatus = json.data.post?.status;
       showToast(
         postStatus === 'IN_REVIEW'
@@ -1032,6 +1053,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         return false;
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
+      emitSceneEvent('publish_now', 'Xuất bản đa kênh tức thì');
       const postRes = json.data.post as MasterPost | undefined;
       if (postRes?.status === 'PARTIAL_FAILED') {
         setDrawerJobId(postRes.id);
@@ -1077,10 +1099,10 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
 
   if (loading || !user || !activeWorkspace) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-700">
-        <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
-          <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
-          <span className="text-sm font-semibold">Đang tải không gian làm việc...</span>
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white">
+        <div className="flex items-center gap-2.5 rounded-2xl border border-white/20 bg-slate-900/90 px-5 py-3.5 shadow-2xl">
+          <Loader2 className="w-5 h-5 animate-spin text-sky-400" />
+          <span className="text-sm font-semibold">Đang khởi tạo không gian 3D...</span>
         </div>
       </div>
     );
@@ -1093,6 +1115,8 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         workspaces={uiWorkspaces}
         activeWorkspace={activeWorkspace}
         activeSection={section}
+        calendarJobs={calendarJobs}
+        sceneEvent={sceneEvent}
         onSelectSection={(sec) => router.push(SECTION_TO_ROUTE[sec])}
         onSelectWorkspace={(wsId) => void handleSelectWorkspace(wsId)}
         onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
