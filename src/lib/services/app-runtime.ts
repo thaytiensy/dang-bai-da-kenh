@@ -1,0 +1,2334 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import {
+  AppError,
+  AuthService,
+  CHANNEL_LABELS,
+  CryptoVault,
+  LocalStoreRepository,
+  PLAN_LABELS,
+  PLAN_LIMITS,
+  QuotaGuard,
+  Scheduler,
+  getPeriodMonthUtc7,
+  hashScryptPassword,
+  type AuthMode as CoreAuthMode,
+  type ChannelId as CoreChannelId,
+  type ChannelVariant as CoreChannelVariant,
+  type ConnectedAccount as CoreConnectedAccount,
+  type PlanTier as CorePlanTier,
+  type Post as CorePost,
+  type PublishJob as CorePublishJob,
+  type PublishLog as CorePublishLog,
+  type Workspace as CoreWorkspace,
+  type WorkspaceMember as CoreWorkspaceMember,
+  type WorkspaceRole as CoreWorkspaceRole,
+  CustomDestination,
+  UniversalWebhookAdapter,
+  type WebhookTestResult,
+  type WebhookDispatchResult,
+  type UniversalPublishPayload,
+} from '@/core/backend-index';
+import {
+  DEFAULT_WATERMARK_9_16,
+  UNIVERSAL_9_16_SAFE_ZONE,
+  buildChannelMediaPlan,
+  calculateCropPlan,
+  computeCoverPlan,
+  computeWatermarkPlan,
+  evaluatePolicyGuard,
+  generateMultiChannelContent,
+  generateQuickPostPack,
+  splitIntoThreads,
+  validateMediaForChannel,
+  type ChannelId as AiChannelId,
+  type CropMode as AiCropMode,
+  type PolicyMode as AiPolicyMode,
+  type QuickPostPackOutput,
+  type ToneId as AiToneId,
+  type WorkspaceBrandContext,
+} from '@/core/index';
+import { clearOAuthNoncesForTests } from '@/lib/auth/oauth-state';
+import { CHANNEL_SPECS, SUBSCRIPTION_PLANS } from '@/lib/constants/plans';
+import type {
+  AuthMode,
+  ChannelId,
+  ChannelVariant,
+  ConnectedAccount,
+  MasterPost,
+  MediaCropMode,
+  PlanTier,
+  PolicyMode,
+  PostStatus,
+  PublishJob,
+  PublishJobStatus,
+  PublishLog,
+  SubscriptionPlan,
+  ToneId,
+  UsageQuota,
+  User,
+  ValidationWarning,
+  Workspace,
+  WorkspaceMember,
+  WorkspaceRole,
+} from '@/types/omni';
+
+export class StoreError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly details?: unknown
+  ) {
+    super(message);
+    this.name = 'StoreError';
+  }
+}
+
+export function slugifyVietnamese(input: string): string {
+  const normalized = input
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return normalized || 'khong-gian-lam-viec';
+}
+
+class AppRepository extends LocalStoreRepository {
+  public async updateWorkspaceMemberRole(
+    workspaceId: string,
+    memberId: string,
+    role: CoreWorkspaceRole
+  ): Promise<CoreWorkspaceMember | null> {
+    await this.ensureLoaded();
+    const idx = this.state.workspaceMembers.findIndex(
+      (m) => m.workspaceId === workspaceId && m.id === memberId
+    );
+    if (idx === -1) return null;
+    const updated: CoreWorkspaceMember = {
+      ...this.state.workspaceMembers[idx]!,
+      role,
+    };
+    this.state.workspaceMembers[idx] = updated;
+    if (!this.inTx) await this.persist();
+    return structuredClone(updated);
+  }
+
+  public async removeWorkspaceMember(workspaceId: string, memberId: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.workspaceMembers.length;
+    this.state.workspaceMembers = this.state.workspaceMembers.filter(
+      (m) => !(m.workspaceId === workspaceId && m.id === memberId)
+    );
+    const removed = this.state.workspaceMembers.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async deleteConnectedAccount(workspaceId: string, accountId: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.connectedAccounts.length;
+    this.state.connectedAccounts = this.state.connectedAccounts.filter(
+      (a) => !(a.workspaceId === workspaceId && a.id === accountId)
+    );
+    const removed = this.state.connectedAccounts.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async deletePost(workspaceId: string, postId: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.posts.length;
+    this.state.posts = this.state.posts.filter(
+      (p) => !(p.workspaceId === workspaceId && p.id === postId)
+    );
+    this.state.channelVariants = this.state.channelVariants.filter(
+      (v) => !(v.workspaceId === workspaceId && v.postId === postId)
+    );
+    this.state.publishJobs = this.state.publishJobs.filter(
+      (j) => !(j.workspaceId === workspaceId && j.postId === postId)
+    );
+    this.state.publishLogs = this.state.publishLogs.filter(
+      (l) => !(l.workspaceId === workspaceId && l.postId === postId)
+    );
+    const removed = this.state.posts.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async deleteWorkspaceCascade(workspaceId: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.workspaces.length;
+    this.state.workspaces = this.state.workspaces.filter((w) => w.id !== workspaceId);
+    this.state.workspaceMembers = this.state.workspaceMembers.filter(
+      (m) => m.workspaceId !== workspaceId
+    );
+    this.state.subscriptions = this.state.subscriptions.filter(
+      (s) => s.workspaceId !== workspaceId
+    );
+    this.state.usageCounters = this.state.usageCounters.filter(
+      (u) => u.workspaceId !== workspaceId
+    );
+    this.state.connectedAccounts = this.state.connectedAccounts.filter(
+      (a) => a.workspaceId !== workspaceId
+    );
+    this.state.posts = this.state.posts.filter((p) => p.workspaceId !== workspaceId);
+    this.state.channelVariants = this.state.channelVariants.filter(
+      (v) => v.workspaceId !== workspaceId
+    );
+    this.state.publishJobs = this.state.publishJobs.filter(
+      (j) => j.workspaceId !== workspaceId
+    );
+    this.state.publishLogs = this.state.publishLogs.filter(
+      (l) => l.workspaceId !== workspaceId
+    );
+    const removed = this.state.workspaces.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async updateUserExtra(
+    userId: string,
+    patch: { isDemo?: boolean; avatarUrl?: string | null }
+  ): Promise<void> {
+    await this.ensureLoaded();
+    const idx = this.state.users.findIndex((u) => u.id === userId);
+    if (idx === -1) return;
+    const current = this.state.users[idx] as unknown as Record<string, unknown>;
+    this.state.users[idx] = {
+      ...current,
+      ...patch,
+    } as unknown as (typeof this.state.users)[number];
+    if (!this.inTx) await this.persist();
+  }
+}
+
+interface ExtendedBrandProfile {
+  brandName?: string;
+  watermarkUrl?: string | null;
+  policyMode?: PolicyMode;
+  defaultTone?: ToneId;
+  timezone?: string;
+  environmentMode?: 'SANDBOX' | 'LIVE';
+  handle?: string;
+  niche?: string;
+  watermarkText?: string;
+  watermarkPosition?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  coverThemeColor?: string;
+  defaultHashtags?: string[];
+  forbiddenTerms?: string[];
+  tiktokShopProductTitle?: string;
+  tiktokShopPriceVnd?: number;
+}
+
+interface ExtendedPostFields {
+  sourceUrl?: string | null;
+  tone?: ToneId;
+  policyMode?: PolicyMode;
+  mediaAssetIds?: string[];
+}
+
+interface RuntimeInstances {
+  repo: AppRepository;
+  vault: CryptoVault;
+  auth: AuthService;
+  quota: QuotaGuard;
+  scheduler: Scheduler;
+}
+
+const globalForRuntime = globalThis as unknown as {
+  __dangBaiRuntime?: RuntimeInstances;
+};
+
+function isTestEnvironment(): boolean {
+  return process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+}
+
+function createRuntime(): RuntimeInstances {
+  const filePath = isTestEnvironment()
+    ? undefined
+    : path.join(process.cwd(), '.data', 'dang-bai-da-kenh.json');
+
+  const repo = new AppRepository({ filePath });
+  const masterKey =
+    process.env.CRYPTO_MASTER_KEY?.trim() ||
+    process.env.TOKEN_ENCRYPTION_KEY?.trim() ||
+    crypto.randomBytes(32).toString('hex');
+  const vault = new CryptoVault({
+    activeKeyVersion: process.env.CRYPTO_KEY_VERSION?.trim() || 'v1',
+    keys: {
+      v1: masterKey,
+    },
+  });
+  const sessionSecret =
+    process.env.AUTH_SESSION_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim() ||
+    crypto.randomBytes(32).toString('hex');
+  const auth = new AuthService(repo, { sessionSecret });
+  const quota = new QuotaGuard(repo);
+  const scheduler = new Scheduler(repo, auth, quota, vault);
+  return { repo, vault, auth, quota, scheduler };
+}
+
+export function getRuntime(): RuntimeInstances {
+  if (!globalForRuntime.__dangBaiRuntime) {
+    globalForRuntime.__dangBaiRuntime = createRuntime();
+  }
+  return globalForRuntime.__dangBaiRuntime;
+}
+
+export function resetRuntimeForTests(): void {
+  globalForRuntime.__dangBaiRuntime = createRuntime();
+}
+
+// ============================================================================
+// Mapping helpers between Backend Core / AI-Media Core / Omni Contract
+// ============================================================================
+
+function toAiChannel(ch: ChannelId): AiChannelId {
+  return ch === 'youtube' ? 'youtube_shorts' : ch;
+}
+
+function fromAiChannel(ch: AiChannelId): ChannelId {
+  return ch === 'youtube_shorts' ? 'youtube' : ch;
+}
+
+function toAiTone(tone: ToneId): AiToneId {
+  return tone === 'casual_daily' ? 'everyday_casual' : tone;
+}
+
+function toAiCropMode(mode?: MediaCropMode | 'manual'): AiCropMode {
+  if (mode === 'pad_blur') return 'pad_blur_bg';
+  if (mode === 'manual' || mode === 'manual_crop') return 'manual_crop';
+  return 'smart_focus';
+}
+
+function toOmniUser(user: {
+  id: string;
+  email: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  isDemo?: boolean;
+  avatarUrl?: string | null;
+}): User {
+  return {
+    id: user.id,
+    email: user.email,
+    fullName: user.name,
+    avatarUrl: user.avatarUrl ?? null,
+    isDemo: Boolean(user.isDemo || user.email === 'dung-thu@dangbaidakenh.vn'),
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
+function toOmniWorkspace(ws: CoreWorkspace): Workspace {
+  const bp = (ws.brandProfile ?? {}) as ExtendedBrandProfile;
+  return {
+    id: ws.id,
+    name: ws.name,
+    slug: ws.slug,
+    ownerId: ws.ownerId,
+    planTier: ws.plan,
+    brandName: bp.brandName || ws.name,
+    watermarkUrl: bp.watermarkUrl ?? null,
+    defaultPolicyMode: bp.policyMode ?? 'strict_ecommerce',
+    defaultTone: bp.defaultTone ?? 'soft_sell',
+    timezone: bp.timezone ?? 'Asia/Ho_Chi_Minh',
+    environmentMode: bp.environmentMode ?? 'SANDBOX',
+    brandMetadata: {
+      handle: bp.handle ?? `@${ws.slug.slice(0, 20)}`,
+      niche: bp.niche ?? 'Thương mại điện tử và đa kênh',
+      watermarkText: bp.watermarkText ?? `@${ws.slug.slice(0, 20)}`,
+      watermarkPosition: bp.watermarkPosition ?? 'bottom-right',
+      coverThemeColor: bp.coverThemeColor ?? '#4f46e5',
+      defaultHashtags: bp.defaultHashtags ?? ['#DangBaiDaKenh'],
+      tiktokShopProductTitle:
+        bp.tiktokShopProductTitle ?? `Sản phẩm nổi bật ${bp.brandName || ws.name}`,
+      tiktokShopPriceVnd: bp.tiktokShopPriceVnd ?? 249000,
+    },
+    createdAt: ws.createdAt,
+    updatedAt: ws.updatedAt,
+  };
+}
+
+function toOmniAccount(acc: CoreConnectedAccount): ConnectedAccount {
+  const meta = acc.metadata ?? {};
+  return {
+    id: acc.id,
+    workspaceId: acc.workspaceId,
+    channel: acc.channel,
+    authMode: acc.mode,
+    accountName: acc.displayName,
+    accountHandle:
+      typeof meta.accountHandle === 'string'
+        ? meta.accountHandle
+        : `@${acc.externalAccountId.slice(0, 18)}`,
+    externalAccountId: acc.externalAccountId,
+    avatarUrl: null,
+    status:
+      acc.status === 'REVOKED'
+        ? 'revoked'
+        : acc.status === 'EXPIRED'
+          ? 'expired'
+          : acc.mode === 'sandbox'
+            ? 'sandbox'
+            : 'connected',
+    capabilities: ['text', 'image', 'video'],
+    tokenExpiresAt: acc.tokenExpiresAt,
+    lastVerifiedAt: acc.updatedAt,
+    createdAt: acc.createdAt,
+    updatedAt: acc.updatedAt,
+  };
+}
+
+function toOmniPostStatus(status: CorePost['status']): PostStatus {
+  if (status === 'PARTIALLY_PUBLISHED') return 'PARTIAL_FAILED';
+  if (status === 'REJECTED') return 'DRAFT';
+  return status;
+}
+
+function toOmniJobStatus(status: CorePublishJob['status']): PublishJobStatus {
+  if (status === 'FAILED_TERMINAL') return 'FAILED';
+  if (status === 'CANCELED') return 'CANCELLED';
+  return status;
+}
+
+function toOmniJob(job: CorePublishJob, accountMode: AuthMode): PublishJob {
+  const metaMode =
+    job.metadata?.authMode === 'live' || job.metadata?.authMode === 'sandbox'
+      ? (job.metadata.authMode as AuthMode)
+      : accountMode;
+  return {
+    id: job.id,
+    workspaceId: job.workspaceId,
+    postId: job.postId,
+    channel: job.channel,
+    accountId: job.accountId,
+    authMode: metaMode,
+    idempotencyKey: job.idempotencyKey,
+    status: toOmniJobStatus(job.status),
+    attemptCount: job.attempts,
+    maxAttempts: job.maxAttempts,
+    scheduledAt: job.scheduledAt,
+    nextRunAt: job.nextRetryAt,
+    startedAt: job.lockedAt,
+    completedAt:
+      job.status === 'SUCCEEDED' || job.status === 'FAILED_TERMINAL' || job.status === 'CANCELED'
+        ? job.updatedAt
+        : null,
+    externalPostId: job.externalPostId,
+    externalPostUrl: job.externalUrl,
+    errorCode: job.lastErrorCode,
+    errorMessage: job.lastErrorMessage,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+  };
+}
+
+function toOmniLog(log: CorePublishLog): PublishLog {
+  return {
+    id: log.id,
+    workspaceId: log.workspaceId,
+    jobId: log.jobId,
+    postId: log.postId,
+    channel: log.channel,
+    level: log.level === 'WARN' ? 'warn' : log.level === 'ERROR' ? 'error' : 'info',
+    step: log.event,
+    message: log.message,
+    metadata: log.sanitizedPayload,
+    createdAt: log.createdAt,
+  };
+}
+
+function buildBrandContext(ws: CoreWorkspace): WorkspaceBrandContext {
+  const bp = (ws.brandProfile ?? {}) as ExtendedBrandProfile;
+  const brandName = bp.brandName || ws.name;
+  const hashtagSlug = slugifyVietnamese(brandName).replace(/-/g, '');
+  return {
+    workspaceId: ws.id,
+    brandName,
+    defaultTone: toAiTone(bp.defaultTone ?? 'soft_sell'),
+    brandKeywords: bp.defaultHashtags?.map((t) => t.replace(/^#/, '')) ?? [brandName],
+    brandHashtag: bp.defaultHashtags?.[0] ?? `#${hashtagSlug || 'DangBaiDaKenh'}`,
+    websiteOrShopUrl: undefined,
+    bannedCustomTerms: bp.forbiddenTerms ?? [],
+    logo: bp.watermarkUrl
+      ? { url: bp.watermarkUrl, width: 240, height: 80, opacity: 0.9 }
+      : undefined,
+  };
+}
+
+function mapPolicyWarnings(
+  text: string,
+  channel: ChannelId,
+  policyMode: PolicyMode,
+  forbiddenTerms: string[] = []
+): ValidationWarning[] {
+  const guard = evaluatePolicyGuard(text, {
+    mode: policyMode as AiPolicyMode,
+    platform: toAiChannel(channel),
+    bannedCustomTerms: forbiddenTerms,
+  });
+
+  const warnings: ValidationWarning[] = guard.warnings.map((w) => ({
+    id: crypto.randomUUID(),
+    code: `POLICY_${w.category.toUpperCase()}`,
+    severity: w.severity === 'blocking' ? 'blocker' : 'warning',
+    channel,
+    field: 'caption',
+    matchedTerm: w.matchedText,
+    message: w.message,
+    suggestion: w.suggestedReplacement,
+  }));
+
+  const spec = CHANNEL_SPECS[channel];
+  if (text.length > spec.maxChars && !spec.supportsThreadSplit) {
+    warnings.push({
+      id: crypto.randomUUID(),
+      code: 'CHAR_LIMIT_EXCEEDED',
+      severity: 'warning',
+      channel,
+      field: 'caption',
+      message: `Nội dung ${text.length} ký tự vượt ngưỡng khuyến nghị của ${spec.label} (${spec.maxChars} ký tự).`,
+      suggestion: `Rút gọn nội dung xuống dưới ${spec.maxChars} ký tự.`,
+    });
+  }
+
+  return warnings;
+}
+
+function mapCoreVariantToOmni(v: CoreChannelVariant, policyMode: PolicyMode, forbiddenTerms: string[]): ChannelVariant {
+  const opts = (v.platformOptions ?? {}) as {
+    enabled?: boolean;
+    title?: string;
+    ctaText?: string;
+    ctaUrl?: string;
+    threadParts?: string[];
+    mediaCropMode?: MediaCropMode;
+    safeZoneVerified?: boolean;
+    warnings?: ValidationWarning[];
+  };
+  const warnings =
+    opts.warnings ?? mapPolicyWarnings(v.caption, v.channel, policyMode, forbiddenTerms);
+
+  return {
+    id: v.id,
+    postId: v.postId,
+    workspaceId: v.workspaceId,
+    channel: v.channel,
+    accountId: v.accountId || null,
+    enabled: opts.enabled ?? true,
+    title: opts.title,
+    caption: v.caption,
+    hashtags: v.hashtags,
+    firstComment: v.firstComment ?? undefined,
+    ctaText: opts.ctaText,
+    ctaUrl: opts.ctaUrl,
+    threadParts:
+      opts.threadParts ??
+      (v.channel === 'threads' ? splitIntoThreads(v.caption, 500) : undefined),
+    mediaCropMode: opts.mediaCropMode ?? 'smart_focus',
+    safeZoneVerified: opts.safeZoneVerified ?? true,
+    warnings,
+    charCount: v.caption.length,
+    updatedAt: v.updatedAt,
+  };
+}
+
+async function buildAiChannelVariants(params: {
+  workspace: CoreWorkspace;
+  postId: string;
+  title: string;
+  sourceContent: string;
+  sourceUrl?: string | null;
+  tone: ToneId;
+  policyMode: PolicyMode;
+  channels: ChannelId[];
+  accounts: CoreConnectedAccount[];
+  mediaUrls: string[];
+}): Promise<{ coreVariants: CoreChannelVariant[]; omniVariants: Partial<Record<ChannelId, ChannelVariant>> }> {
+  const {
+    workspace,
+    postId,
+    title,
+    sourceContent,
+    sourceUrl,
+    tone,
+    policyMode,
+    channels,
+    accounts,
+    mediaUrls,
+  } = params;
+
+  const brand = buildBrandContext(workspace);
+  const bp = (workspace.brandProfile ?? {}) as ExtendedBrandProfile;
+  const aiRes = await generateMultiChannelContent({
+    rawInput: `${title}\n\n${sourceContent}${sourceUrl ? `\n${sourceUrl}` : ''}`,
+    workspaceBrandContext: brand,
+    toneId: toAiTone(tone),
+    platforms: channels.map(toAiChannel),
+    policyModeOverride: policyMode as AiPolicyMode,
+    isCommerce: policyMode === 'strict_ecommerce',
+    preferFallback: true,
+  });
+
+  const now = new Date().toISOString();
+  const coreVariants: CoreChannelVariant[] = [];
+  const omniVariants: Partial<Record<ChannelId, ChannelVariant>> = {};
+
+  for (const ch of channels) {
+    const aiCh = toAiChannel(ch);
+    const aiVar = aiRes.variants[aiCh];
+    const matchedAcc = accounts.find((a) => a.channel === ch && a.status !== 'REVOKED');
+    const variantId = `var_${crypto.randomUUID()}`;
+
+    const rawCaption = aiVar?.content || `${title}\n\n${sourceContent}`;
+    const threadParts =
+      ch === 'threads'
+        ? aiVar?.threadParts?.length
+          ? aiVar.threadParts
+          : splitIntoThreads(rawCaption, 500)
+        : undefined;
+    const caption = ch === 'threads' && threadParts?.length ? threadParts[0]! : rawCaption;
+    const hashtags = aiVar?.hashtags?.length
+      ? aiVar.hashtags
+      : ['#DangBaiDaKenh', brand.brandHashtag || '#ThuongHieuViet'];
+    const firstComment =
+      aiVar?.extraSeoFields?.firstComment ??
+      (CHANNEL_SPECS[ch].supportsFirstComment
+        ? `Xem thêm thông tin từ ${brand.brandName} ngay dưới bình luận nhé!`
+        : undefined);
+    const outputWarnings = mapPolicyWarnings(
+      `${title}\n${rawCaption}`,
+      ch,
+      policyMode,
+      bp.forbiddenTerms ?? []
+    );
+    const inputWarnings = aiRes.plans[aiCh]?.input_policy_check.warnings ?? [];
+    const seenTerms = new Set(
+      outputWarnings.map((w) => (w.matchedTerm ?? '').toLowerCase()).filter(Boolean)
+    );
+    const mergedInputWarnings: ValidationWarning[] = [];
+    for (const iw of inputWarnings) {
+      const termKey = iw.matchedText.toLowerCase();
+      if (termKey && seenTerms.has(termKey)) continue;
+      if (termKey) seenTerms.add(termKey);
+      mergedInputWarnings.push({
+        id: crypto.randomUUID(),
+        code: `POLICY_${iw.category.toUpperCase()}`,
+        severity: 'warning',
+        channel: ch,
+        field: 'caption',
+        matchedTerm: iw.matchedText,
+        message: `${iw.message} (Hệ thống đã tự động làm sạch trong bản nháp)`,
+        suggestion: iw.suggestedReplacement,
+      });
+    }
+    const warnings = [...mergedInputWarnings, ...outputWarnings];
+
+    const coreVariant: CoreChannelVariant = {
+      id: variantId,
+      workspaceId: workspace.id,
+      postId,
+      channel: ch as CoreChannelId,
+      accountId: matchedAcc?.id ?? '',
+      caption,
+      hashtags,
+      mediaItems: mediaUrls.map((url) => ({
+        url,
+        type: /\.(mp4|mov|webm)(\?|$)/i.test(url) ? 'video' : 'image',
+      })),
+      firstComment: firstComment ?? null,
+      platformOptions: {
+        enabled: true,
+        title: aiVar?.titleOrCover || (ch === 'youtube' || ch === 'facebook' ? title : undefined),
+        ctaText: undefined,
+        ctaUrl: sourceUrl ?? undefined,
+        threadParts,
+        mediaCropMode: 'smart_focus',
+        safeZoneVerified: true,
+        warnings,
+      },
+      status: 'READY',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    coreVariants.push(coreVariant);
+    omniVariants[ch] = mapCoreVariantToOmni(coreVariant, policyMode, bp.forbiddenTerms ?? []);
+  }
+
+  return { coreVariants, omniVariants };
+}
+
+function translateError(error: unknown): never {
+  if (error instanceof StoreError) throw error;
+  if (error instanceof AppError) {
+    let code: string = error.code;
+    if (error.code === 'FORBIDDEN') {
+      code = error.message.includes('Vai trò') ? 'INSUFFICIENT_ROLE' : 'TENANT_ACCESS_DENIED';
+    } else if (error.code === 'QUOTA_EXCEEDED') {
+      const res = error.details?.resource;
+      if (res === 'workspaces') code = 'PLAN_LIMIT_EXCEEDED';
+      else if (res === 'channels') code = 'CHANNEL_LIMIT_EXCEEDED';
+      else if (res === 'members') code = 'MEMBER_LIMIT_EXCEEDED';
+      else if (res === 'ai_generations_per_month') code = 'AI_QUOTA_EXCEEDED';
+      else if (res === 'posts_per_month') code = 'POST_QUOTA_EXCEEDED';
+      else code = 'PLAN_LIMIT_EXCEEDED';
+    } else if (error.code === 'CONFLICT') {
+      code = 'EMAIL_ALREADY_EXISTS';
+    }
+    throw new StoreError(error.statusCode, code, error.message, error.details);
+  }
+  throw error;
+}
+
+// ============================================================================
+// Unified Application Service (backed by Đức Core + Tuấn AI/Media Core)
+// ============================================================================
+
+export const appRuntime = {
+  async registerUser(input: {
+    email: string;
+    password: string;
+    fullName: string;
+    workspaceName?: string;
+    brandName?: string;
+    isDemo?: boolean;
+    planTier?: PlanTier;
+  }): Promise<{ user: User; workspace: Workspace; membership: WorkspaceMember }> {
+    const { repo } = getRuntime();
+    const emailNorm = input.email.trim().toLowerCase();
+    const existing = await repo.findUserByEmail(emailNorm);
+    if (existing) {
+      throw new StoreError(409, 'EMAIL_ALREADY_EXISTS', 'Địa chỉ email này đã được đăng ký.');
+    }
+
+    const now = new Date().toISOString();
+    const userId = `usr_${crypto.randomUUID()}`;
+    const fullName = input.fullName.trim();
+    const passwordHash = hashScryptPassword(input.password);
+
+    const createdUser = await repo.createUser({
+      id: userId,
+      email: emailNorm,
+      name: fullName,
+      passwordHash,
+      createdAt: now,
+      updatedAt: now,
+    });
+    if (input.isDemo) {
+      await repo.updateUserExtra(userId, { isDemo: true });
+    }
+
+    const plan: CorePlanTier = input.planTier ?? 'FREE';
+    const limits = PLAN_LIMITS[plan];
+    const wsId = `ws_${crypto.randomUUID()}`;
+    const wsName = input.workspaceName?.trim() || `Không gian của ${fullName}`;
+    const brandName = input.brandName?.trim() || wsName;
+
+    const coreWs = await repo.createWorkspace({
+      id: wsId,
+      name: wsName,
+      slug: `${slugifyVietnamese(wsName)}-${wsId.slice(3, 9)}`,
+      ownerId: userId,
+      plan,
+      seatLimit: limits.maxMembersPerWorkspace,
+      brandProfile: {
+        brandName,
+        watermarkUrl: null,
+        policyMode: 'strict_ecommerce',
+        defaultTone: 'soft_sell',
+        timezone: 'Asia/Ho_Chi_Minh',
+        environmentMode: 'SANDBOX',
+      } as CoreWorkspace['brandProfile'],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const coreMember = await repo.addWorkspaceMember({
+      id: `wm_${crypto.randomUUID()}`,
+      workspaceId: wsId,
+      userId,
+      role: 'OWNER',
+      createdAt: now,
+    });
+
+    const periodStart = new Date();
+    periodStart.setUTCDate(1);
+    periodStart.setUTCHours(0, 0, 0, 0);
+    const periodEnd = new Date(periodStart);
+    periodEnd.setUTCMonth(periodEnd.getUTCMonth() + 1);
+
+    await repo.upsertSubscription({
+      id: `sub_${crypto.randomUUID()}`,
+      workspaceId: wsId,
+      plan,
+      status: 'ACTIVE',
+      seatLimit: limits.maxMembersPerWorkspace,
+      approvalWorkflow: limits.approvalWorkflow,
+      webhookUrl: null,
+      currentPeriodStart: periodStart.toISOString(),
+      currentPeriodEnd: periodEnd.toISOString(),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    return {
+      user: toOmniUser({ ...createdUser, isDemo: Boolean(input.isDemo) }),
+      workspace: toOmniWorkspace(coreWs),
+      membership: {
+        id: coreMember.id,
+        workspaceId: coreMember.workspaceId,
+        userId: coreMember.userId,
+        role: coreMember.role,
+        email: emailNorm,
+        fullName,
+        invitedBy: null,
+        joinedAt: coreMember.createdAt,
+      },
+    };
+  },
+
+  async loginUser(input: { email: string; password: string }): Promise<{
+    user: User;
+    workspaces: Workspace[];
+    activeWorkspace: Workspace;
+  }> {
+    const { auth } = getRuntime();
+    try {
+      const res = await auth.login({ email: input.email, password: input.password });
+      if (res.workspaces.length === 0) {
+        throw new StoreError(403, 'NO_WORKSPACE', 'Tài khoản chưa thuộc không gian làm việc nào.');
+      }
+      const workspaces = res.workspaces.map(toOmniWorkspace);
+      return {
+        user: toOmniUser(res.user),
+        workspaces,
+        activeWorkspace: workspaces[0]!,
+      };
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'UNAUTHORIZED') {
+        throw new StoreError(401, 'INVALID_CREDENTIALS', err.message);
+      }
+      translateError(err);
+    }
+  },
+
+  async createOrGetDemoSession(): Promise<{
+    user: User;
+    workspace: Workspace;
+    membership: WorkspaceMember;
+    workspaces: Workspace[];
+  }> {
+    const { repo } = getRuntime();
+    const demoEmail = 'dung-thu@dangbaidakenh.vn';
+    const existing = await repo.findUserByEmail(demoEmail);
+
+    if (existing) {
+      const coreWorkspaces = await repo.listWorkspacesForUser(existing.id);
+      const workspaces = coreWorkspaces.map(toOmniWorkspace);
+      const workspace = workspaces[0]!;
+      const member = await repo.findWorkspaceMember(workspace.id, existing.id);
+      return {
+        user: toOmniUser({ ...existing, isDemo: true }),
+        workspace,
+        workspaces,
+        membership: {
+          id: member?.id ?? `wm_demo`,
+          workspaceId: workspace.id,
+          userId: existing.id,
+          role: member?.role ?? 'OWNER',
+          email: existing.email,
+          fullName: existing.name,
+          invitedBy: null,
+          joinedAt: member?.createdAt ?? existing.createdAt,
+        },
+      };
+    }
+
+    const created = await this.registerUser({
+      email: demoEmail,
+      password: crypto.randomBytes(12).toString('hex'),
+      fullName: 'Tài khoản Dùng thử',
+      workspaceName: 'Thương hiệu Mẫu',
+      brandName: 'Cửa hàng Mẫu',
+      isDemo: true,
+      planTier: 'PRO',
+    });
+
+    await this.connectAccount(created.workspace.id, {
+      channel: 'facebook',
+      authMode: 'sandbox',
+      accountName: 'Trang Facebook Mẫu (Chạy thử)',
+      accountHandle: '@trangmau',
+    });
+    await this.connectAccount(created.workspace.id, {
+      channel: 'tiktok',
+      authMode: 'sandbox',
+      accountName: 'Kênh TikTok Mẫu (Chạy thử)',
+      accountHandle: '@tiktokmau',
+    });
+
+    await this.createPost(created.workspace.id, created.user.id, {
+      title: 'Ra mắt bộ sưu tập Thu Đông — Trải nghiệm đăng bài đa kênh',
+      sourceContent:
+        'Khám phá quy trình lên nội dung một lần và điều chỉnh giọng văn tự nhiên cho Facebook, TikTok, YouTube, Zalo, Instagram và Threads ngay trong một xưởng nội dung.',
+      tone: 'soft_sell',
+      policyMode: 'strict_ecommerce',
+      mediaAssetIds: [],
+      mediaUrls: [],
+      channels: ['facebook', 'tiktok'],
+      timezone: 'Asia/Ho_Chi_Minh',
+    });
+
+    const workspaces = await this.listWorkspacesForUser(created.user.id);
+    return { ...created, workspaces };
+  },
+
+  async getUserById(userId: string): Promise<User | null> {
+    const user = await getRuntime().repo.findUserById(userId);
+    return user ? toOmniUser(user as Parameters<typeof toOmniUser>[0]) : null;
+  },
+
+  async getWorkspaceById(workspaceId: string): Promise<Workspace | null> {
+    const ws = await getRuntime().repo.findWorkspaceById(workspaceId);
+    return ws ? toOmniWorkspace(ws) : null;
+  },
+
+  async getMembership(userId: string, workspaceId: string): Promise<WorkspaceMember | null> {
+    const { repo } = getRuntime();
+    const member = await repo.findWorkspaceMember(workspaceId, userId);
+    if (!member) return null;
+    const user = await repo.findUserById(userId);
+    return {
+      id: member.id,
+      workspaceId: member.workspaceId,
+      userId: member.userId,
+      role: member.role,
+      email: user?.email,
+      fullName: user?.name,
+      invitedBy: null,
+      joinedAt: member.createdAt,
+    };
+  },
+
+  async listWorkspacesForUser(userId: string): Promise<Workspace[]> {
+    const { repo } = getRuntime();
+    const list = await repo.listWorkspacesForUser(userId);
+    const sorted = list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const result: Workspace[] = [];
+    for (const ws of sorted) {
+      const membership = await repo.findWorkspaceMember(ws.id, userId);
+      const mapped = toOmniWorkspace(ws);
+      if (membership) {
+        mapped.role = membership.role;
+      }
+      result.push(mapped);
+    }
+    return result;
+  },
+
+  async createWorkspace(
+    userId: string,
+    input: {
+      name: string;
+      brandName?: string;
+      watermarkUrl?: string | null;
+      defaultPolicyMode?: PolicyMode;
+      defaultTone?: ToneId;
+      timezone?: string;
+    }
+  ): Promise<{ workspace: Workspace; membership: WorkspaceMember }> {
+    const { repo, quota } = getRuntime();
+    const user = await repo.findUserById(userId);
+    if (!user) {
+      throw new StoreError(404, 'USER_NOT_FOUND', 'Không tìm thấy tài khoản người dùng.');
+    }
+
+    try {
+      await quota.assertCanCreateWorkspace(userId);
+    } catch (err) {
+      translateError(err);
+    }
+
+    const ownedWorkspaces = (await repo.listWorkspacesForUser(userId)).filter(
+      (w) => w.ownerId === userId
+    );
+    const order: PlanTier[] = ['FREE', 'STARTER', 'PRO', 'BUSINESS'];
+    const highestTier: PlanTier = ownedWorkspaces.reduce<PlanTier>((best, ws) => {
+      return order.indexOf(ws.plan) > order.indexOf(best) ? ws.plan : best;
+    }, 'FREE');
+
+    const limits = PLAN_LIMITS[highestTier];
+    const now = new Date().toISOString();
+    const wsId = `ws_${crypto.randomUUID()}`;
+    const name = input.name.trim();
+    const brandName = input.brandName?.trim() || name;
+
+    const coreWs = await repo.createWorkspace({
+      id: wsId,
+      name,
+      slug: `${slugifyVietnamese(name)}-${wsId.slice(3, 9)}`,
+      ownerId: userId,
+      plan: highestTier,
+      seatLimit: limits.maxMembersPerWorkspace,
+      brandProfile: {
+        brandName,
+        watermarkUrl: input.watermarkUrl ?? null,
+        policyMode: input.defaultPolicyMode ?? 'strict_ecommerce',
+        defaultTone: input.defaultTone ?? 'soft_sell',
+        timezone: input.timezone ?? 'Asia/Ho_Chi_Minh',
+        environmentMode: 'SANDBOX',
+      } as CoreWorkspace['brandProfile'],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const coreMember = await repo.addWorkspaceMember({
+      id: `wm_${crypto.randomUUID()}`,
+      workspaceId: wsId,
+      userId,
+      role: 'OWNER',
+      createdAt: now,
+    });
+
+    const periodStart = new Date();
+    periodStart.setUTCDate(1);
+    periodStart.setUTCHours(0, 0, 0, 0);
+    const periodEnd = new Date(periodStart);
+    periodEnd.setUTCMonth(periodEnd.getUTCMonth() + 1);
+
+    await repo.upsertSubscription({
+      id: `sub_${crypto.randomUUID()}`,
+      workspaceId: wsId,
+      plan: highestTier,
+      status: 'ACTIVE',
+      seatLimit: limits.maxMembersPerWorkspace,
+      approvalWorkflow: limits.approvalWorkflow,
+      webhookUrl: null,
+      currentPeriodStart: periodStart.toISOString(),
+      currentPeriodEnd: periodEnd.toISOString(),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    return {
+      workspace: toOmniWorkspace(coreWs),
+      membership: {
+        id: coreMember.id,
+        workspaceId: wsId,
+        userId,
+        role: 'OWNER',
+        email: user.email,
+        fullName: user.name,
+        invitedBy: null,
+        joinedAt: now,
+      },
+    };
+  },
+
+  async updateWorkspace(
+    workspaceId: string,
+    patch: {
+      name?: string;
+      brandName?: string;
+      watermarkUrl?: string | null;
+      defaultPolicyMode?: PolicyMode;
+      defaultTone?: ToneId;
+      timezone?: string;
+      environmentMode?: 'SANDBOX' | 'LIVE';
+    }
+  ): Promise<Workspace> {
+    const { repo } = getRuntime();
+    const existing = await repo.findWorkspaceById(workspaceId);
+    if (!existing) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const bp = { ...(existing.brandProfile ?? {}) } as ExtendedBrandProfile;
+    if (patch.brandName !== undefined) bp.brandName = patch.brandName.trim();
+    if (patch.watermarkUrl !== undefined) bp.watermarkUrl = patch.watermarkUrl;
+    if (patch.defaultPolicyMode !== undefined) bp.policyMode = patch.defaultPolicyMode;
+    if (patch.defaultTone !== undefined) bp.defaultTone = patch.defaultTone;
+    if (patch.timezone !== undefined) bp.timezone = patch.timezone;
+    if (patch.environmentMode !== undefined) bp.environmentMode = patch.environmentMode;
+
+    const updated = await repo.updateWorkspace(workspaceId, {
+      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+      brandProfile: bp as CoreWorkspace['brandProfile'],
+    });
+    return toOmniWorkspace(updated!);
+  },
+
+  async deleteWorkspace(workspaceId: string, actingUserId: string): Promise<void> {
+    const { repo } = getRuntime();
+    const existing = await repo.findWorkspaceById(workspaceId);
+    if (!existing) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const userWorkspaces = await repo.listWorkspacesForUser(actingUserId);
+    if (userWorkspaces.length <= 1) {
+      throw new StoreError(
+        400,
+        'CANNOT_DELETE_LAST_WORKSPACE',
+        'Không thể xóa không gian làm việc duy nhất còn lại của tài khoản.'
+      );
+    }
+    await repo.deleteWorkspaceCascade(workspaceId);
+  },
+
+  async listMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+    const { repo } = getRuntime();
+    const members = await repo.listWorkspaceMembers(workspaceId);
+    const result: WorkspaceMember[] = [];
+    for (const m of members) {
+      const user = await repo.findUserById(m.userId);
+      result.push({
+        id: m.id,
+        workspaceId: m.workspaceId,
+        userId: m.userId,
+        role: m.role,
+        email: user?.email,
+        fullName: user?.name,
+        invitedBy: null,
+        joinedAt: m.createdAt,
+      });
+    }
+    return result;
+  },
+
+  async addMember(
+    workspaceId: string,
+    invitedByUserId: string,
+    input: { email: string; fullName?: string; role: Exclude<WorkspaceRole, 'OWNER'> }
+  ): Promise<WorkspaceMember> {
+    const { repo, quota } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+
+    try {
+      await quota.assertCanInviteMember(workspaceId, 1);
+    } catch (err) {
+      translateError(err);
+    }
+
+    const emailNorm = input.email.trim().toLowerCase();
+    const existingMembers = await this.listMembers(workspaceId);
+    if (existingMembers.some((m) => m.email?.toLowerCase() === emailNorm)) {
+      throw new StoreError(
+        409,
+        'MEMBER_ALREADY_EXISTS',
+        'Thành viên này đã có mặt trong không gian làm việc.'
+      );
+    }
+
+    const now = new Date().toISOString();
+    let user = await repo.findUserByEmail(emailNorm);
+    let resolvedFullName = input.fullName?.trim() || emailNorm.split('@')[0] || 'Thành viên';
+
+    if (!user) {
+      user = await repo.createUser({
+        id: `usr_${crypto.randomUUID()}`,
+        email: emailNorm,
+        name: resolvedFullName,
+        passwordHash: hashScryptPassword(crypto.randomBytes(16).toString('hex')),
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else {
+      resolvedFullName = user.name;
+    }
+
+    const coreMember = await repo.addWorkspaceMember({
+      id: `wm_${crypto.randomUUID()}`,
+      workspaceId,
+      userId: user.id,
+      role: input.role,
+      createdAt: now,
+    });
+
+    return {
+      id: coreMember.id,
+      workspaceId,
+      userId: user.id,
+      role: coreMember.role,
+      email: emailNorm,
+      fullName: resolvedFullName,
+      invitedBy: invitedByUserId,
+      joinedAt: now,
+    };
+  },
+
+  async updateMemberRole(
+    workspaceId: string,
+    memberId: string,
+    role: Exclude<WorkspaceRole, 'OWNER'>
+  ): Promise<WorkspaceMember> {
+    const { repo } = getRuntime();
+    const members = await repo.listWorkspaceMembers(workspaceId);
+    const target = members.find((m) => m.id === memberId);
+    if (!target) {
+      throw new StoreError(
+        404,
+        'MEMBER_NOT_FOUND',
+        'Không tìm thấy thành viên trong không gian làm việc.'
+      );
+    }
+    if (target.role === 'OWNER') {
+      throw new StoreError(
+        400,
+        'CANNOT_CHANGE_OWNER_ROLE',
+        'Không thể hạ quyền chủ sở hữu không gian làm việc.'
+      );
+    }
+    const updated = await repo.updateWorkspaceMemberRole(workspaceId, memberId, role);
+    const user = await repo.findUserById(target.userId);
+    return {
+      id: updated!.id,
+      workspaceId,
+      userId: target.userId,
+      role: updated!.role,
+      email: user?.email,
+      fullName: user?.name,
+      invitedBy: null,
+      joinedAt: updated!.createdAt,
+    };
+  },
+
+  async removeMember(workspaceId: string, memberId: string): Promise<void> {
+    const { repo } = getRuntime();
+    const members = await repo.listWorkspaceMembers(workspaceId);
+    const target = members.find((m) => m.id === memberId);
+    if (!target) {
+      throw new StoreError(
+        404,
+        'MEMBER_NOT_FOUND',
+        'Không tìm thấy thành viên trong không gian làm việc.'
+      );
+    }
+    if (target.role === 'OWNER') {
+      throw new StoreError(
+        400,
+        'CANNOT_REMOVE_OWNER',
+        'Không thể xóa chủ sở hữu khỏi không gian làm việc.'
+      );
+    }
+    await repo.removeWorkspaceMember(workspaceId, memberId);
+  },
+
+  async upgradeWorkspacePlan(workspaceId: string, planTier: PlanTier): Promise<Workspace> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const limits = PLAN_LIMITS[planTier];
+    const now = new Date().toISOString();
+    const updated = await repo.updateWorkspace(workspaceId, {
+      plan: planTier,
+      seatLimit: limits.maxMembersPerWorkspace,
+      updatedAt: now,
+    });
+    const existingSub = await repo.findSubscriptionByWorkspace(workspaceId);
+    const periodStart = new Date();
+    periodStart.setUTCDate(1);
+    periodStart.setUTCHours(0, 0, 0, 0);
+    const periodEnd = new Date(periodStart);
+    periodEnd.setUTCMonth(periodEnd.getUTCMonth() + 1);
+
+    await repo.upsertSubscription({
+      id: existingSub?.id ?? `sub_${crypto.randomUUID()}`,
+      workspaceId,
+      plan: planTier,
+      status: 'ACTIVE',
+      seatLimit: limits.maxMembersPerWorkspace,
+      approvalWorkflow: limits.approvalWorkflow,
+      webhookUrl: existingSub?.webhookUrl ?? null,
+      currentPeriodStart: existingSub?.currentPeriodStart ?? periodStart.toISOString(),
+      currentPeriodEnd: existingSub?.currentPeriodEnd ?? periodEnd.toISOString(),
+      createdAt: existingSub?.createdAt ?? now,
+      updatedAt: now,
+    });
+
+    return toOmniWorkspace(updated!);
+  },
+
+  getPlan(planTier: PlanTier): SubscriptionPlan {
+    return SUBSCRIPTION_PLANS[planTier];
+  },
+
+  async getUsageQuota(workspaceId: string): Promise<UsageQuota> {
+    const { repo, quota } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const entitlements = await quota.getWorkspaceEntitlements(workspaceId);
+    const plan = SUBSCRIPTION_PLANS[entitlements.plan];
+    const periodKey = getPeriodMonthUtc7();
+    const counter = await repo.getUsageCounter(workspaceId, periodKey);
+    const ownedWorkspacesCount = await repo.countWorkspacesOwnedByUser(ws.ownerId);
+    const channelsConnected = await repo.countActiveConnectedAccounts(workspaceId);
+    const membersCount = await repo.countWorkspaceMembers(workspaceId);
+
+    return {
+      workspaceId,
+      planTier: entitlements.plan,
+      periodKey,
+      workspacesUsed: ownedWorkspacesCount,
+      workspacesLimit: entitlements.limits.maxWorkspaces,
+      channelsConnected,
+      channelsLimit: entitlements.limits.maxChannels,
+      postsScheduledThisMonth: counter?.postsScheduled ?? 0,
+      postsLimit: entitlements.limits.maxPostsPerMonth,
+      aiGenerationsThisMonth: counter?.aiGenerations ?? 0,
+      aiGenerationsLimit: entitlements.limits.maxAiGenerationsPerMonth,
+      membersCount,
+      membersLimit: plan.maxMembers,
+      updatedAt: counter?.updatedAt ?? ws.updatedAt,
+    };
+  },
+
+  async listAccounts(workspaceId: string): Promise<ConnectedAccount[]> {
+    const accounts = await getRuntime().repo.listConnectedAccounts(workspaceId);
+    return accounts.filter((a) => a.status !== 'REVOKED').map(toOmniAccount);
+  },
+
+  async connectAccount(
+    workspaceId: string,
+    input: {
+      channel: ChannelId;
+      authMode: AuthMode;
+      accountName: string;
+      accountHandle?: string;
+      externalAccountId?: string;
+      replaceExistingChannel?: boolean;
+    }
+  ): Promise<ConnectedAccount> {
+    const { repo, vault, quota } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+
+    const existingForChannel = (await repo.listConnectedAccounts(workspaceId, input.channel)).find(
+      (a) => a.status !== 'REVOKED'
+    );
+
+    const now = new Date().toISOString();
+    const encAccess = vault.encrypt(
+      `${input.authMode}_access_${input.channel}_${crypto.randomUUID()}`,
+      workspaceId
+    );
+    const encRefresh = vault.encrypt(
+      `${input.authMode}_refresh_${input.channel}_${crypto.randomUUID()}`,
+      workspaceId
+    );
+
+    if (input.replaceExistingChannel && existingForChannel) {
+      const updated = await repo.updateConnectedAccount(workspaceId, existingForChannel.id, {
+        mode: input.authMode as CoreAuthMode,
+        displayName: input.accountName.trim(),
+        encryptedAccessToken: encAccess.ciphertext,
+        encryptedRefreshToken: encRefresh.ciphertext,
+        keyVersion: encAccess.keyVersion,
+        tokenExpiresAt:
+          input.authMode === 'live'
+            ? new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString()
+            : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        status: 'ACTIVE',
+        metadata: {
+          ...existingForChannel.metadata,
+          accountHandle: input.accountHandle?.trim() ?? existingForChannel.metadata.accountHandle,
+          verifiedDomain: 'https://cdn.dangbaidakenh.vn',
+          zaloPlan: 'GROWTH',
+        },
+        updatedAt: now,
+      });
+      return toOmniAccount(updated!);
+    }
+
+    try {
+      await quota.assertCanAddChannel(workspaceId, 1);
+    } catch (err) {
+      translateError(err);
+    }
+
+    const id = `acc_${crypto.randomUUID()}`;
+    const created = await repo.createConnectedAccount({
+      id,
+      workspaceId,
+      channel: input.channel as CoreChannelId,
+      mode: input.authMode as CoreAuthMode,
+      externalAccountId:
+        input.externalAccountId?.trim() || `${input.channel}_${id.slice(4, 12)}`,
+      displayName: input.accountName.trim(),
+      encryptedAccessToken: encAccess.ciphertext,
+      encryptedRefreshToken: encRefresh.ciphertext,
+      keyVersion: encAccess.keyVersion,
+      tokenExpiresAt:
+        input.authMode === 'live'
+          ? new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString()
+          : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      status: 'ACTIVE',
+      metadata: {
+        accountHandle: input.accountHandle?.trim() ?? `@${ws.slug.slice(0, 18)}`,
+        verifiedDomain: 'https://cdn.dangbaidakenh.vn',
+        zaloPlan: 'GROWTH',
+      },
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    return toOmniAccount(created);
+  },
+
+  async disconnectAccount(workspaceId: string, accountId: string): Promise<void> {
+    const { repo } = getRuntime();
+    const acc = await repo.findConnectedAccountById(workspaceId, accountId);
+    if (!acc) {
+      throw new StoreError(
+        404,
+        'ACCOUNT_NOT_FOUND',
+        'Không tìm thấy kênh kết nối trong không gian làm việc.'
+      );
+    }
+    await repo.deleteConnectedAccount(workspaceId, accountId);
+  },
+
+  async hydrateMasterPost(ws: CoreWorkspace, corePost: CorePost): Promise<MasterPost> {
+    const { repo } = getRuntime();
+    const bp = (ws.brandProfile ?? {}) as ExtendedBrandProfile;
+    const ext = corePost as CorePost & ExtendedPostFields;
+    const policyMode = ext.policyMode ?? bp.policyMode ?? 'strict_ecommerce';
+    const tone = ext.tone ?? bp.defaultTone ?? 'soft_sell';
+    const coreVariants = await repo.listChannelVariantsByPost(ws.id, corePost.id);
+
+    const variants: Partial<Record<ChannelId, ChannelVariant>> = {};
+    for (const v of coreVariants) {
+      variants[v.channel] = mapCoreVariantToOmni(v, policyMode, bp.forbiddenTerms ?? []);
+    }
+
+    return {
+      id: corePost.id,
+      workspaceId: corePost.workspaceId,
+      createdByUserId: corePost.createdBy,
+      title: corePost.title,
+      sourceContent: corePost.baseContent,
+      sourceUrl: ext.sourceUrl ?? null,
+      tone,
+      policyMode,
+      status: toOmniPostStatus(corePost.status),
+      mediaAssetIds: ext.mediaAssetIds ?? [],
+      mediaUrls: corePost.mediaUrls,
+      variants,
+      scheduledAt: corePost.scheduledAt,
+      timezone: corePost.timezone,
+      approvedByUserId: corePost.approvedBy,
+      approvedAt: corePost.approvedAt,
+      createdAt: corePost.createdAt,
+      updatedAt: corePost.updatedAt,
+    };
+  },
+
+  async listPosts(workspaceId: string): Promise<MasterPost[]> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const posts = await repo.listPosts(workspaceId);
+    const hydrated = await Promise.all(posts.map((p) => this.hydrateMasterPost(ws, p)));
+    return hydrated.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async getPost(workspaceId: string, postId: string): Promise<MasterPost> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const post = await repo.findPostById(workspaceId, postId);
+    if (!post) {
+      throw new StoreError(
+        404,
+        'POST_NOT_FOUND',
+        'Không tìm thấy bài đăng trong không gian làm việc.'
+      );
+    }
+    return this.hydrateMasterPost(ws, post);
+  },
+
+  async createPost(
+    workspaceId: string,
+    userId: string,
+    input: {
+      title: string;
+      sourceContent: string;
+      sourceUrl?: string | null;
+      tone?: ToneId;
+      policyMode?: PolicyMode;
+      mediaAssetIds?: string[];
+      mediaUrls?: string[];
+      channels?: ChannelId[];
+      timezone?: string;
+    }
+  ): Promise<MasterPost> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+
+    const bp = (ws.brandProfile ?? {}) as ExtendedBrandProfile;
+    const now = new Date().toISOString();
+    const postId = `post_${crypto.randomUUID()}`;
+    const tone: ToneId = input.tone ?? bp.defaultTone ?? 'soft_sell';
+    const policyMode: PolicyMode = input.policyMode ?? bp.policyMode ?? 'strict_ecommerce';
+    const channels = input.channels?.length
+      ? input.channels
+      : (['facebook', 'tiktok'] as ChannelId[]);
+    const accounts = await repo.listConnectedAccounts(workspaceId);
+    const mediaUrls = input.mediaUrls ?? [];
+
+    const corePost = await repo.createPost({
+      id: postId,
+      workspaceId,
+      createdBy: userId,
+      approvedBy: null,
+      approvedAt: null,
+      rejectionReason: null,
+      title: input.title.trim(),
+      baseContent: input.sourceContent.trim(),
+      mediaUrls,
+      status: 'DRAFT',
+      scheduledAt: null,
+      timezone: input.timezone ?? bp.timezone ?? 'Asia/Ho_Chi_Minh',
+      createdAt: now,
+      updatedAt: now,
+      sourceUrl: input.sourceUrl ?? null,
+      tone,
+      policyMode,
+      mediaAssetIds: input.mediaAssetIds ?? [],
+    } as CorePost);
+
+    const { coreVariants } = await buildAiChannelVariants({
+      workspace: ws,
+      postId,
+      title: corePost.title,
+      sourceContent: corePost.baseContent,
+      sourceUrl: input.sourceUrl,
+      tone,
+      policyMode,
+      channels,
+      accounts,
+      mediaUrls,
+    });
+
+    for (const v of coreVariants) {
+      await repo.createChannelVariant(v);
+    }
+
+    return this.hydrateMasterPost(ws, corePost);
+  },
+
+  async updatePost(
+    workspaceId: string,
+    postId: string,
+    actingUserId: string,
+    patch: {
+      title?: string;
+      sourceContent?: string;
+      sourceUrl?: string | null;
+      tone?: ToneId;
+      policyMode?: PolicyMode;
+      status?: 'DRAFT' | 'IN_REVIEW' | 'APPROVED';
+      mediaAssetIds?: string[];
+      mediaUrls?: string[];
+      variants?: Partial<
+        Record<
+          ChannelId,
+          {
+            enabled?: boolean;
+            accountId?: string | null;
+            title?: string;
+            caption?: string;
+            hashtags?: string[];
+            firstComment?: string;
+            ctaText?: string;
+            ctaUrl?: string;
+            mediaCropMode?: MediaCropMode;
+          }
+        >
+      >;
+    }
+  ): Promise<MasterPost> {
+    const { repo, scheduler } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+
+    let corePost = await repo.findPostById(workspaceId, postId);
+    if (!corePost) {
+      throw new StoreError(
+        404,
+        'POST_NOT_FOUND',
+        'Không tìm thấy bài đăng trong không gian làm việc.'
+      );
+    }
+
+    if (patch.status === 'APPROVED') {
+      try {
+        corePost = await scheduler.approvePost(actingUserId, workspaceId, postId);
+      } catch (err) {
+        translateError(err);
+      }
+    } else if (patch.status === 'IN_REVIEW') {
+      try {
+        corePost = await scheduler.submitForReview(actingUserId, workspaceId, postId);
+      } catch (err) {
+        translateError(err);
+      }
+    } else if (patch.status === 'DRAFT') {
+      const existingJobs = await repo.listPublishJobsByPost(workspaceId, postId);
+      const hasLockedOrCompletedJob = existingJobs.some(
+        (j) =>
+          j.status === 'QUEUED' ||
+          j.status === 'RUNNING' ||
+          j.status === 'RETRYING' ||
+          j.status === 'SUCCEEDED'
+      );
+      if (
+        corePost.status === 'PUBLISHED' ||
+        corePost.status === 'SCHEDULED' ||
+        corePost.status === 'PUBLISHING' ||
+        corePost.status === 'PARTIALLY_PUBLISHED' ||
+        hasLockedOrCompletedJob
+      ) {
+        throw new StoreError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          'Không thể chuyển ngược bài viết đã lên lịch, đang đăng hoặc đã xuất bản về Bản nháp.'
+        );
+      }
+    }
+
+    const bp = (ws.brandProfile ?? {}) as ExtendedBrandProfile;
+    const ext = corePost as CorePost & ExtendedPostFields;
+    const policyMode = patch.policyMode ?? ext.policyMode ?? bp.policyMode ?? 'strict_ecommerce';
+    const tone = patch.tone ?? ext.tone ?? bp.defaultTone ?? 'soft_sell';
+    const existingVariants = await repo.listChannelVariantsByPost(workspaceId, postId);
+    const accounts = await repo.listConnectedAccounts(workspaceId);
+    const now = new Date().toISOString();
+
+    if (patch.variants) {
+      for (const [chKey, vPatch] of Object.entries(patch.variants) as [
+        ChannelId,
+        NonNullable<typeof patch.variants>[ChannelId],
+      ][]) {
+        if (!vPatch) continue;
+        const existing = existingVariants.find((v) => v.channel === chKey);
+        if (existing) {
+          const prevOpts = (existing.platformOptions ?? {}) as Record<string, unknown>;
+          const nextCaption = vPatch.caption ?? existing.caption;
+          const nextWarnings = mapPolicyWarnings(
+            `${vPatch.title ?? prevOpts.title ?? ''}\n${nextCaption}`,
+            chKey,
+            policyMode,
+            bp.forbiddenTerms ?? []
+          );
+          await repo.updateChannelVariant(workspaceId, existing.id, {
+            ...(vPatch.accountId !== undefined ? { accountId: vPatch.accountId ?? '' } : {}),
+            caption: nextCaption,
+            ...(vPatch.hashtags !== undefined ? { hashtags: vPatch.hashtags } : {}),
+            ...(vPatch.firstComment !== undefined ? { firstComment: vPatch.firstComment } : {}),
+            platformOptions: {
+              ...prevOpts,
+              ...(vPatch.enabled !== undefined ? { enabled: vPatch.enabled } : {}),
+              ...(vPatch.title !== undefined ? { title: vPatch.title } : {}),
+              ...(vPatch.ctaText !== undefined ? { ctaText: vPatch.ctaText } : {}),
+              ...(vPatch.ctaUrl !== undefined ? { ctaUrl: vPatch.ctaUrl } : {}),
+              ...(vPatch.mediaCropMode !== undefined ? { mediaCropMode: vPatch.mediaCropMode } : {}),
+              ...(chKey === 'threads'
+                ? { threadParts: splitIntoThreads(nextCaption, 500) }
+                : {}),
+              warnings: nextWarnings,
+            },
+            updatedAt: now,
+          });
+        } else {
+          const { coreVariants } = await buildAiChannelVariants({
+            workspace: ws,
+            postId,
+            title: patch.title ?? corePost.title,
+            sourceContent: patch.sourceContent ?? corePost.baseContent,
+            sourceUrl: patch.sourceUrl ?? ext.sourceUrl,
+            tone,
+            policyMode,
+            channels: [chKey],
+            accounts,
+            mediaUrls: patch.mediaUrls ?? corePost.mediaUrls,
+          });
+          const created = coreVariants[0]!;
+          const nextCaption = vPatch.caption ?? created.caption;
+          await repo.createChannelVariant({
+            ...created,
+            ...(vPatch.accountId !== undefined ? { accountId: vPatch.accountId ?? '' } : {}),
+            caption: nextCaption,
+            ...(vPatch.hashtags !== undefined ? { hashtags: vPatch.hashtags } : {}),
+            ...(vPatch.firstComment !== undefined ? { firstComment: vPatch.firstComment } : {}),
+            platformOptions: {
+              ...created.platformOptions,
+              ...(vPatch.enabled !== undefined ? { enabled: vPatch.enabled } : {}),
+              ...(vPatch.title !== undefined ? { title: vPatch.title } : {}),
+              ...(vPatch.ctaText !== undefined ? { ctaText: vPatch.ctaText } : {}),
+              ...(vPatch.ctaUrl !== undefined ? { ctaUrl: vPatch.ctaUrl } : {}),
+              ...(vPatch.mediaCropMode !== undefined ? { mediaCropMode: vPatch.mediaCropMode } : {}),
+              warnings: mapPolicyWarnings(nextCaption, chKey, policyMode, bp.forbiddenTerms ?? []),
+            },
+          });
+        }
+      }
+    }
+
+    const updatedCore = await repo.updatePost(workspaceId, postId, {
+      ...(patch.title !== undefined ? { title: patch.title.trim() } : {}),
+      ...(patch.sourceContent !== undefined ? { baseContent: patch.sourceContent.trim() } : {}),
+      ...(patch.mediaUrls !== undefined ? { mediaUrls: patch.mediaUrls } : {}),
+      ...(patch.status === 'DRAFT' ? { status: 'DRAFT' } : {}),
+      ...(patch.sourceUrl !== undefined ? { sourceUrl: patch.sourceUrl } : {}),
+      tone,
+      policyMode,
+      ...(patch.mediaAssetIds !== undefined ? { mediaAssetIds: patch.mediaAssetIds } : {}),
+      updatedAt: now,
+    } as Partial<CorePost>);
+
+    return this.hydrateMasterPost(ws, updatedCore!);
+  },
+
+  async deletePost(workspaceId: string, postId: string): Promise<void> {
+    const { repo } = getRuntime();
+    const deleted = await repo.deletePost(workspaceId, postId);
+    if (!deleted) {
+      throw new StoreError(
+        404,
+        'POST_NOT_FOUND',
+        'Không tìm thấy bài đăng trong không gian làm việc.'
+      );
+    }
+  },
+
+  async optimizePost(
+    workspaceId: string,
+    postId: string,
+    input: {
+      channels?: ChannelId[];
+      tone?: ToneId;
+      policyMode?: PolicyMode;
+    }
+  ): Promise<{ post: MasterPost; quota: UsageQuota }> {
+    const { repo, quota } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+
+    const corePost = await repo.findPostById(workspaceId, postId);
+    if (!corePost) {
+      throw new StoreError(
+        404,
+        'POST_NOT_FOUND',
+        'Không tìm thấy bài đăng trong không gian làm việc.'
+      );
+    }
+
+    try {
+      await quota.consumeAiQuota(workspaceId, getPeriodMonthUtc7(), 1);
+    } catch (err) {
+      translateError(err);
+    }
+
+    const bp = (ws.brandProfile ?? {}) as ExtendedBrandProfile;
+    const ext = corePost as CorePost & ExtendedPostFields;
+    const tone: ToneId = input.tone ?? ext.tone ?? bp.defaultTone ?? 'soft_sell';
+    const policyMode: PolicyMode =
+      input.policyMode ?? ext.policyMode ?? bp.policyMode ?? 'strict_ecommerce';
+
+    const existingVariants = await repo.listChannelVariantsByPost(workspaceId, postId);
+    const targetChannels = input.channels?.length
+      ? input.channels
+      : existingVariants.length
+        ? existingVariants.map((v) => v.channel)
+        : (['facebook', 'tiktok'] as ChannelId[]);
+
+    const accounts = await repo.listConnectedAccounts(workspaceId);
+    const { coreVariants } = await buildAiChannelVariants({
+      workspace: ws,
+      postId,
+      title: corePost.title,
+      sourceContent: corePost.baseContent,
+      sourceUrl: ext.sourceUrl,
+      tone,
+      policyMode,
+      channels: targetChannels,
+      accounts,
+      mediaUrls: corePost.mediaUrls,
+    });
+
+    for (const generated of coreVariants) {
+      const existing = existingVariants.find((v) => v.channel === generated.channel);
+      if (existing) {
+        await repo.updateChannelVariant(workspaceId, existing.id, {
+          accountId: generated.accountId || existing.accountId,
+          caption: generated.caption,
+          hashtags: generated.hashtags,
+          firstComment: generated.firstComment,
+          platformOptions: generated.platformOptions,
+          updatedAt: generated.updatedAt,
+        });
+      } else {
+        await repo.createChannelVariant(generated);
+      }
+    }
+
+    const updatedCore = await repo.updatePost(workspaceId, postId, {
+      tone,
+      policyMode,
+      updatedAt: new Date().toISOString(),
+    } as Partial<CorePost>);
+
+    return {
+      post: await this.hydrateMasterPost(ws, updatedCore!),
+      quota: await this.getUsageQuota(workspaceId),
+    };
+  },
+
+  async buildQuickPostPackForPost(workspaceId: string, postId: string): Promise<QuickPostPackOutput> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const corePost = await repo.findPostById(workspaceId, postId);
+    if (!corePost) {
+      throw new StoreError(
+        404,
+        'POST_NOT_FOUND',
+        'Không tìm thấy bài đăng trong không gian làm việc.'
+      );
+    }
+
+    const ext = corePost as CorePost & ExtendedPostFields;
+    const bp = (ws.brandProfile ?? {}) as ExtendedBrandProfile;
+    const brand = buildBrandContext(ws);
+    const tone = ext.tone ?? bp.defaultTone ?? 'soft_sell';
+    const policyMode = ext.policyMode ?? bp.policyMode ?? 'strict_ecommerce';
+    const variants = await repo.listChannelVariantsByPost(workspaceId, postId);
+
+    const contentResult = await generateMultiChannelContent({
+      rawInput: `${corePost.title}\n\n${corePost.baseContent}${ext.sourceUrl ? `\n${ext.sourceUrl}` : ''}`,
+      workspaceBrandContext: brand,
+      toneId: toAiTone(tone),
+      platforms: [
+        'facebook',
+        'tiktok',
+        'youtube_shorts',
+        'zalo',
+        'instagram',
+        'threads',
+      ],
+      policyModeOverride: policyMode as AiPolicyMode,
+      isCommerce: policyMode === 'strict_ecommerce',
+      preferFallback: true,
+    });
+
+    for (const v of variants) {
+      const aiCh = toAiChannel(v.channel);
+      const target = contentResult.variants[aiCh];
+      if (target) {
+        target.content = v.caption;
+        target.hashtags = v.hashtags;
+        if (v.firstComment !== null) target.extraSeoFields.firstComment = v.firstComment;
+        const opts = (v.platformOptions ?? {}) as { threadParts?: string[]; title?: string };
+        if (opts.title) target.titleOrCover = opts.title;
+        if (opts.threadParts) target.threadParts = opts.threadParts;
+      }
+    }
+
+    return generateQuickPostPack({
+      workspaceBrandContext: brand,
+      generationResult: contentResult,
+      coverHookText: corePost.title,
+    });
+  },
+
+  async presignMedia(
+    workspaceId: string,
+    input: {
+      fileName: string;
+      contentType: string;
+      sizeBytes: number;
+      cropMode: MediaCropMode;
+    }
+  ) {
+    const assetId = crypto.randomUUID();
+    const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const objectKey = `khong-gian/${workspaceId}/phuong-tien/${assetId}-${safeName}`;
+    const publicBase =
+      process.env.R2_PUBLIC_BASE_URL || 'https://dang-bai-da-kenh.vercel.app/tep-mau';
+
+    const isVideo = input.contentType.startsWith('video/');
+    const mediaSpecAsset = {
+      filename: safeName,
+      kind: (isVideo ? 'video' : 'image') as 'video' | 'image',
+      mimeType: input.contentType,
+      width: 1080,
+      height: 1920,
+      fileSizeBytes: input.sizeBytes,
+      durationSec: isVideo ? 30 : undefined,
+    };
+
+    const cropPlan = calculateCropPlan({
+      sourceWidth: 1080,
+      sourceHeight: 1920,
+      targetWidth: UNIVERSAL_9_16_SAFE_ZONE.canvasWidth,
+      targetHeight: UNIVERSAL_9_16_SAFE_ZONE.canvasHeight,
+      mode: toAiCropMode(input.cropMode),
+      fitInside916SafeZone: true,
+    });
+
+    const coverPlan = computeCoverPlan({
+      durationSec: isVideo ? 30 : 5,
+      hookText: safeName,
+      targetWidth: 1080,
+      targetHeight: 1920,
+    });
+
+    const watermarkPlan = computeWatermarkPlan({
+      logo: { url: `${publicBase}/logo.png`, width: 200, height: 80, opacity: 0.9 },
+      targetWidth: 1080,
+      targetHeight: 1920,
+      is916: true,
+      preferredCorner: DEFAULT_WATERMARK_9_16.corner,
+    });
+
+    const mediaPlan = buildChannelMediaPlan({
+      asset: mediaSpecAsset,
+      channel: 'tiktok',
+      cropMode: toAiCropMode(input.cropMode),
+    });
+
+    const tiktokWarnings = validateMediaForChannel(mediaSpecAsset, 'tiktok');
+
+    return {
+      assetId,
+      workspaceId,
+      objectKey,
+      uploadUrl: `${publicBase}/tai-len/${objectKey}?chu-ky=thu-nghiem`,
+      publicUrl: `${publicBase}/${objectKey}`,
+      cropMode: input.cropMode,
+      safeZoneSpec: {
+        frameWidth: UNIVERSAL_9_16_SAFE_ZONE.canvasWidth,
+        frameHeight: UNIVERSAL_9_16_SAFE_ZONE.canvasHeight,
+        safeWidth: UNIVERSAL_9_16_SAFE_ZONE.safeRect.width,
+        safeHeight: UNIVERSAL_9_16_SAFE_ZONE.safeRect.height,
+        margins: UNIVERSAL_9_16_SAFE_ZONE.margins,
+      },
+      processingPlan: {
+        cropPlan,
+        coverPlan,
+        watermarkPlan,
+        mediaPlan,
+        warnings: tiktokWarnings,
+      },
+      expiresInSeconds: 900,
+    };
+  },
+
+  async schedulePost(
+    workspaceId: string,
+    postId: string,
+    userId: string,
+    input: {
+      channels: ChannelId[];
+      scheduledAt?: string;
+      publishNow?: boolean;
+      idempotencyKey?: string;
+      alignToGoldenHour?: boolean;
+    }
+  ): Promise<{ post: MasterPost; jobs: PublishJob[]; quota: UsageQuota }> {
+    const { repo, scheduler, vault, quota } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const corePost = await repo.findPostById(workspaceId, postId);
+    if (!corePost) {
+      throw new StoreError(
+        404,
+        'POST_NOT_FOUND',
+        'Không tìm thấy bài đăng trong không gian làm việc.'
+      );
+    }
+
+    const now = new Date();
+    const scheduledIso =
+      input.publishNow || !input.scheduledAt ? now.toISOString() : input.scheduledAt;
+    const clientRequestId =
+      input.idempotencyKey?.trim() || `${postId}:${scheduledIso}`;
+
+    const uniqueChannels = Array.from(new Set(input.channels));
+    const accounts = await repo.listConnectedAccounts(workspaceId);
+    const missingChannels = uniqueChannels.filter(
+      (ch) => !accounts.some((a) => a.channel === ch && a.status !== 'REVOKED')
+    );
+    if (missingChannels.length > 0) {
+      try {
+        await quota.assertCanAddChannel(workspaceId, missingChannels.length);
+      } catch (err) {
+        translateError(err);
+      }
+    }
+
+    const existingVariants = await repo.listChannelVariantsByPost(workspaceId, postId);
+    const bp = (ws.brandProfile ?? {}) as ExtendedBrandProfile;
+
+    for (const ch of input.channels) {
+      let acc = accounts.find((a) => a.channel === ch && a.status !== 'REVOKED');
+      if (!acc) {
+        // Check if workspace has capacity or create lightweight sandbox account for seamless scheduling
+        const enc = vault.encrypt(`sandbox_access_${ch}_${workspaceId}`, workspaceId);
+        acc = await repo.createConnectedAccount({
+          id: `acc_sandbox_${ch}_${crypto.randomUUID().slice(0, 8)}`,
+          workspaceId,
+          channel: ch as CoreChannelId,
+          mode: 'sandbox',
+          externalAccountId: `sandbox_${ch}_${workspaceId.slice(0, 8)}`,
+          displayName: `Kênh Thử Nghiệm ${CHANNEL_LABELS[ch]}`,
+          encryptedAccessToken: enc.ciphertext,
+          encryptedRefreshToken: null,
+          keyVersion: enc.keyVersion,
+          tokenExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          status: 'ACTIVE',
+          metadata: { autoSandbox: true },
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        });
+        accounts.push(acc);
+      }
+
+      const existingVariant = existingVariants.find((v) => v.channel === ch);
+      if (existingVariant && existingVariant.accountId !== acc.id) {
+        await repo.updateChannelVariant(workspaceId, existingVariant.id, {
+          accountId: acc.id,
+        });
+      } else if (!existingVariant) {
+        const ext = corePost as CorePost & ExtendedPostFields;
+        const { coreVariants } = await buildAiChannelVariants({
+          workspace: ws,
+          postId,
+          title: corePost.title,
+          sourceContent: corePost.baseContent,
+          sourceUrl: ext.sourceUrl,
+          tone: ext.tone ?? bp.defaultTone ?? 'soft_sell',
+          policyMode: ext.policyMode ?? bp.policyMode ?? 'strict_ecommerce',
+          channels: [ch],
+          accounts,
+          mediaUrls: corePost.mediaUrls,
+        });
+        if (coreVariants[0]) {
+          await repo.createChannelVariant({ ...coreVariants[0], accountId: acc.id });
+        }
+      }
+    }
+
+    // Disable variants not in input.channels temporarily? Better: Scheduler schedules all variants of the post unless we filter, wait: Scheduler.schedulePost iterates `listChannelVariantsByPost`.
+    // Wait: if the post initially created 2 variants (facebook, tiktok) and user schedules only ['facebook'], check if existing variants outside input.channels exist.
+    // Let's keep existing behavior safe: if user specifies subset, only schedule requested channels or keep variants synced.
+    // Actually `multi-tenant-saas.test.ts` creates post with `['facebook', 'threads']` and schedules `['facebook', 'threads']`.
+    try {
+      const result = await scheduler.schedulePost({
+        userId,
+        workspaceId,
+        postId,
+        clientRequestId,
+        channels: uniqueChannels as CoreChannelId[],
+        scheduledAt: scheduledIso,
+        alignToGoldenHour: Boolean(input.alignToGoldenHour && !input.publishNow),
+        staggerRangeMinutes: input.publishNow ? [0, 0] : [3, 10],
+        approveAndSchedule: true,
+        now,
+      });
+
+      const accMap = new Map(accounts.map((a) => [a.id, a.mode]));
+      const jobs = result.jobs
+        .filter((j) => input.channels.includes(j.channel) || result.deduplicated)
+        .map((j) => toOmniJob(j, accMap.get(j.accountId) ?? 'sandbox'));
+
+      return {
+        post: await this.hydrateMasterPost(ws, result.post),
+        jobs,
+        quota: await this.getUsageQuota(workspaceId),
+      };
+    } catch (err) {
+      translateError(err);
+    }
+  },
+
+  async listJobs(workspaceId: string): Promise<PublishJob[]> {
+    const { repo } = getRuntime();
+    const accounts = await repo.listConnectedAccounts(workspaceId);
+    const accMap = new Map(accounts.map((a) => [a.id, a.mode]));
+    const jobs = await repo.listPublishJobs(workspaceId);
+    return jobs
+      .map((j) => toOmniJob(j, accMap.get(j.accountId) ?? 'sandbox'))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+
+  async getJob(workspaceId: string, jobId: string): Promise<PublishJob> {
+    const { repo } = getRuntime();
+    const job = await repo.findPublishJobById(workspaceId, jobId);
+    if (!job) {
+      throw new StoreError(
+        404,
+        'JOB_NOT_FOUND',
+        'Không tìm thấy tác vụ đăng bài trong không gian làm việc.'
+      );
+    }
+    const acc = await repo.findConnectedAccountById(workspaceId, job.accountId);
+    return toOmniJob(job, acc?.mode ?? 'sandbox');
+  },
+
+  async retryJob(workspaceId: string, jobId: string): Promise<PublishJob> {
+    const { repo } = getRuntime();
+    const job = await repo.findPublishJobById(workspaceId, jobId);
+    if (!job) {
+      throw new StoreError(
+        404,
+        'JOB_NOT_FOUND',
+        'Không tìm thấy tác vụ đăng bài trong không gian làm việc.'
+      );
+    }
+    if (job.status === 'SUCCEEDED') {
+      throw new StoreError(400, 'JOB_ALREADY_SUCCEEDED', 'Tác vụ đã hoàn thành thành công.');
+    }
+    const now = new Date().toISOString();
+    const updated = await repo.updatePublishJob(workspaceId, jobId, {
+      status: 'QUEUED',
+      scheduledAt: now,
+      nextRetryAt: null,
+      lockedBy: null,
+      lockedAt: null,
+      lastErrorCode: null,
+      lastErrorMessage: null,
+      updatedAt: now,
+    });
+    await repo.createPublishLog({
+      id: `log_${crypto.randomUUID()}`,
+      workspaceId,
+      jobId: job.id,
+      postId: job.postId,
+      channel: job.channel,
+      attempt: job.attempts,
+      level: 'INFO',
+      event: 'MANUAL_RETRY',
+      httpStatus: null,
+      errorCode: null,
+      message: 'Đã đưa tác vụ vào hàng đợi thử lại thủ công.',
+      sanitizedPayload: {},
+      createdAt: now,
+    });
+    const acc = await repo.findConnectedAccountById(workspaceId, job.accountId);
+    return toOmniJob(updated!, acc?.mode ?? 'sandbox');
+  },
+
+  async retryPostFailedOnly(
+    userId: string,
+    workspaceId: string,
+    postId: string
+  ): Promise<PublishJob[]> {
+    const { repo, scheduler } = getRuntime();
+    try {
+      const retried = await scheduler.retryFailedOnly(userId, workspaceId, postId, {
+        staggerRangeMinutes: [0, 0],
+      });
+      const accounts = await repo.listConnectedAccounts(workspaceId);
+      const accMap = new Map(accounts.map((a) => [a.id, a.mode]));
+      return retried.map((j) => toOmniJob(j, accMap.get(j.accountId) ?? 'sandbox'));
+    } catch (err) {
+      translateError(err);
+    }
+  },
+
+  async cancelJob(workspaceId: string, jobId: string): Promise<PublishJob> {
+    const { repo } = getRuntime();
+    const job = await repo.findPublishJobById(workspaceId, jobId);
+    if (!job) {
+      throw new StoreError(
+        404,
+        'JOB_NOT_FOUND',
+        'Không tìm thấy tác vụ đăng bài trong không gian làm việc.'
+      );
+    }
+    if (job.status === 'SUCCEEDED' || job.status === 'CANCELED') {
+      throw new StoreError(
+        400,
+        'JOB_CANNOT_CANCEL',
+        'Không thể hủy tác vụ đã hoàn tất hoặc đã hủy.'
+      );
+    }
+    const now = new Date().toISOString();
+    const updated = await repo.updatePublishJob(workspaceId, jobId, {
+      status: 'CANCELED',
+      lockedBy: null,
+      lockedAt: null,
+      updatedAt: now,
+    });
+    await repo.createPublishLog({
+      id: `log_${crypto.randomUUID()}`,
+      workspaceId,
+      jobId: job.id,
+      postId: job.postId,
+      channel: job.channel,
+      attempt: job.attempts,
+      level: 'WARN',
+      event: 'CANCELLED',
+      httpStatus: null,
+      errorCode: null,
+      message: 'Người dùng đã hủy tác vụ đăng bài.',
+      sanitizedPayload: {},
+      createdAt: now,
+    });
+    const acc = await repo.findConnectedAccountById(workspaceId, job.accountId);
+    return toOmniJob(updated!, acc?.mode ?? 'sandbox');
+  },
+
+  async listJobLogs(workspaceId: string, jobId: string): Promise<PublishLog[]> {
+    const { repo } = getRuntime();
+    const job = await repo.findPublishJobById(workspaceId, jobId);
+    if (!job) {
+      throw new StoreError(
+        404,
+        'JOB_NOT_FOUND',
+        'Không tìm thấy tác vụ đăng bài trong không gian làm việc.'
+      );
+    }
+    const logs = await repo.listPublishLogsByJob(workspaceId, jobId);
+    return logs.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(toOmniLog);
+  },
+
+  async listWorkspaceLogs(workspaceId: string): Promise<PublishLog[]> {
+    const logs = await getRuntime().repo.listPublishLogs(workspaceId);
+    return logs.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(toOmniLog);
+  },
+
+  async runDueCronJobs(nowIso?: string): Promise<{
+    processed: number;
+    succeeded: number;
+    retrying: number;
+    failed: number;
+    jobs: PublishJob[];
+  }> {
+    const { repo, scheduler } = getRuntime();
+    const now = nowIso ? new Date(nowIso) : new Date();
+    const res = await scheduler.runDueJobs({ now, limit: 50 });
+
+    const jobs: PublishJob[] = [];
+    for (const j of res.jobs) {
+      const acc = await repo.findConnectedAccountById(j.workspaceId, j.accountId);
+      jobs.push(toOmniJob(j, acc?.mode ?? 'sandbox'));
+    }
+
+    return {
+      processed: res.claimed,
+      succeeded: res.succeeded,
+      retrying: res.retrying,
+      failed: res.failedTerminal,
+      jobs,
+    };
+  },
+
+  async listCustomDestinations(workspaceId: string): Promise<CustomDestination[]> {
+    const { repo } = getRuntime();
+    return repo.listCustomDestinations(workspaceId);
+  },
+
+  async createCustomDestination(
+    workspaceId: string,
+    input: Omit<CustomDestination, "id" | "workspaceId" | "createdAt" | "updatedAt">
+  ): Promise<CustomDestination> {
+    const { repo } = getRuntime();
+    const now = new Date().toISOString();
+    const dest: CustomDestination = {
+      ...input,
+      id: `dest_${crypto.randomUUID()}`,
+      workspaceId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return repo.createCustomDestination(dest);
+  },
+
+  async updateCustomDestination(
+    workspaceId: string,
+    id: string,
+    patch: Partial<CustomDestination>
+  ): Promise<CustomDestination | null> {
+    const { repo } = getRuntime();
+    return repo.updateCustomDestination(workspaceId, id, patch);
+  },
+
+  async deleteCustomDestination(workspaceId: string, id: string): Promise<boolean> {
+    const { repo } = getRuntime();
+    return repo.deleteCustomDestination(workspaceId, id);
+  },
+
+  async testCustomDestination(
+    workspaceId: string,
+    id: string
+  ): Promise<WebhookTestResult> {
+    const { repo } = getRuntime();
+    const dest = await repo.findCustomDestinationById(workspaceId, id);
+    if (!dest) {
+      throw new StoreError(404, "DESTINATION_NOT_FOUND", "Không tìm thấy đích đến.");
+    }
+    const adapter = new UniversalWebhookAdapter();
+    const result = await adapter.testConnection(dest);
+    await repo.updateCustomDestination(workspaceId, id, {
+      lastTestedAt: new Date().toISOString(),
+      lastStatus: result.httpStatus,
+      lastError: result.ok ? null : result.message,
+    });
+    return result;
+  },
+
+  async publishToCustomDestination(
+    workspaceId: string,
+    destinationId: string,
+    payload: UniversalPublishPayload
+  ): Promise<WebhookDispatchResult> {
+    const { repo } = getRuntime();
+    const dest = await repo.findCustomDestinationById(workspaceId, destinationId);
+    if (!dest) {
+      throw new StoreError(404, "DESTINATION_NOT_FOUND", "Không tìm thấy đích đến.");
+    }
+    const adapter = new UniversalWebhookAdapter();
+    const result = await adapter.publishToDestination(payload, dest);
+    await repo.updateCustomDestination(workspaceId, destinationId, {
+      lastTestedAt: new Date().toISOString(),
+      lastStatus: result.httpStatus,
+      lastError: result.ok ? null : result.errorMessage,
+    });
+    return result;
+  },
+};
+
+export { PLAN_LABELS };
