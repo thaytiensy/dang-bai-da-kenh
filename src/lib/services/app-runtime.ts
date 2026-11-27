@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import {
   AppError,
@@ -242,11 +243,22 @@ function isTestEnvironment(): boolean {
   return process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
 }
 
-function createRuntime(): RuntimeInstances {
-  const filePath = isTestEnvironment()
-    ? undefined
-    : path.join(process.cwd(), '.data', 'dang-bai-da-kenh.json');
+function resolveStoreFilePath(): string | undefined {
+  if (isTestEnvironment()) {
+    return undefined;
+  }
+  const explicitPath = process.env.APP_DATA_FILE?.trim();
+  if (explicitPath) {
+    return explicitPath;
+  }
+  if (process.env.VERCEL === '1') {
+    return path.join(os.tmpdir(), 'dang-bai-da-kenh', 'dang-bai-da-kenh.json');
+  }
+  return path.join(process.cwd(), '.data', 'dang-bai-da-kenh.json');
+}
 
+function createRuntime(): RuntimeInstances {
+  const filePath = resolveStoreFilePath();
   const repo = new AppRepository({ filePath });
   const masterKey =
     process.env.CRYPTO_MASTER_KEY?.trim() ||
@@ -696,6 +708,8 @@ export const appRuntime = {
     brandName?: string;
     isDemo?: boolean;
     planTier?: PlanTier;
+    fixedUserId?: string;
+    fixedWorkspaceId?: string;
   }): Promise<{ user: User; workspace: Workspace; membership: WorkspaceMember }> {
     const { repo } = getRuntime();
     const emailNorm = input.email.trim().toLowerCase();
@@ -705,7 +719,7 @@ export const appRuntime = {
     }
 
     const now = new Date().toISOString();
-    const userId = `usr_${crypto.randomUUID()}`;
+    const userId = input.fixedUserId || `usr_${crypto.randomUUID()}`;
     const fullName = input.fullName.trim();
     const passwordHash = hashScryptPassword(input.password);
 
@@ -723,7 +737,7 @@ export const appRuntime = {
 
     const plan: CorePlanTier = input.planTier ?? 'FREE';
     const limits = PLAN_LIMITS[plan];
-    const wsId = `ws_${crypto.randomUUID()}`;
+    const wsId = input.fixedWorkspaceId || `ws_${crypto.randomUUID()}`;
     const wsName = input.workspaceName?.trim() || `Không gian của ${fullName}`;
     const brandName = input.brandName?.trim() || wsName;
 
@@ -855,6 +869,8 @@ export const appRuntime = {
       brandName: 'Cửa hàng Mẫu',
       isDemo: true,
       planTier: 'PRO',
+      fixedUserId: 'usr_demo_dang_bai_da_kenh',
+      fixedWorkspaceId: 'ws_demo_thuong_hieu_mau',
     });
 
     await this.connectAccount(created.workspace.id, {

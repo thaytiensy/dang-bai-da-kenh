@@ -55,14 +55,17 @@ export async function requireAuth(
     };
   }
 
-  const user = await appRuntime.getUserById(session.userId);
+  let user = await appRuntime.getUserById(session.userId);
+  if (!user && session.isDemo) {
+    const demo = await appRuntime.createOrGetDemoSession();
+    user = (await appRuntime.getUserById(session.userId)) ?? (session.userId === demo.user.id ? demo.user : null);
+  }
   if (!user) {
     return {
       ok: false,
       response: fail(401, 'UNAUTHORIZED', 'Tài khoản phiên đăng nhập không còn tồn tại.'),
     };
   }
-
   return { ok: true, user, session };
 }
 
