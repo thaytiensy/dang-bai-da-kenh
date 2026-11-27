@@ -176,11 +176,17 @@ export class LocalStoreRepository implements Repository {
 
   protected async persist(): Promise<void> {
     if (!this.filePath) return;
-    const dir = path.dirname(this.filePath);
-    await fs.mkdir(dir, { recursive: true });
-    const tempFile = `${this.filePath}.${crypto.randomUUID()}.tmp`;
-    await fs.writeFile(tempFile, JSON.stringify(this.state, null, 2), 'utf8');
-    await fs.rename(tempFile, this.filePath);
+    try {
+      const dir = path.dirname(this.filePath);
+      await fs.mkdir(dir, { recursive: true });
+      const tempFile = `${this.filePath}.${crypto.randomUUID()}.tmp`;
+      await fs.writeFile(tempFile, JSON.stringify(this.state, null, 2), 'utf8');
+      await fs.rename(tempFile, this.filePath);
+    } catch (err) {
+      // Trong môi trường serverless (như Vercel), ghi tệp có thể bị hạn chế quyền hoặc ổ đĩa chỉ đọc
+      // Hệ thống ghi log cảnh báo và tiếp tục vận hành trên bộ nhớ đang chạy
+      console.warn('[Repository] Không thể lưu tệp trạng thái, duy trì bộ nhớ:', err);
+    }
   }
 
   public async runInTransaction<T>(fn: () => Promise<T>): Promise<T> {
@@ -701,17 +707,19 @@ export async function seedDemoData(repo: Repository, vault: CryptoVault): Promis
   const existingDemo = await repo.findUserByEmail('dung-thu@dangbaidakenh.vn');
   if (existingDemo) {
     const workspaces = await repo.listWorkspacesForUser(existingDemo.id);
-    const demoPro = workspaces.find((w) => w.id === 'ws_demo_a') ?? workspaces[0]!;
-    const demoBusiness = workspaces.find((w) => w.id === 'ws_demo_b') ?? workspaces[1]!;
-    const otherUser = (await repo.findUserByEmail('doi-chung@dangbaidakenh.vn'))!;
-    const isolatedOther = (await repo.findWorkspaceById('ws_isolated_c'))!;
-    const accounts = await repo.listConnectedAccounts(demoPro.id);
-    return {
-      demoUser: existingDemo,
-      otherUser,
-      workspaces: { demoPro, demoBusiness, isolatedOther },
-      accounts,
-    };
+    const demoPro = workspaces.find((w) => w.id === 'ws_demo_a') ?? workspaces[0];
+    const demoBusiness = workspaces.find((w) => w.id === 'ws_demo_b') ?? workspaces[1];
+    const otherUser = await repo.findUserByEmail('doi-chung@dangbaidakenh.vn');
+    const isolatedOther = await repo.findWorkspaceById('ws_isolated_c');
+    if (demoPro && demoBusiness && otherUser && isolatedOther) {
+      const accounts = await repo.listConnectedAccounts(demoPro.id);
+      return {
+        demoUser: existingDemo,
+        otherUser,
+        workspaces: { demoPro, demoBusiness, isolatedOther },
+        accounts,
+      };
+    }
   }
 
   const now = new Date().toISOString();

@@ -250,7 +250,9 @@ function isTestEnvironment(): boolean {
 function createRuntime(): RuntimeInstances {
   const filePath = isTestEnvironment()
     ? undefined
-    : path.join(process.cwd(), '.data', 'dang-bai-da-kenh.json');
+    : (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME)
+      ? path.join('/tmp', 'dang-bai-da-kenh.json')
+      : path.join(process.cwd(), '.data', 'dang-bai-da-kenh.json');
 
   const repo = new AppRepository({ filePath });
   const masterKey =
@@ -832,24 +834,26 @@ export const appRuntime = {
 
     if (existing) {
       const coreWorkspaces = await repo.listWorkspacesForUser(existing.id);
-      const workspaces = coreWorkspaces.map(toOmniWorkspace);
-      const workspace = workspaces[0]!;
-      const member = await repo.findWorkspaceMember(workspace.id, existing.id);
-      return {
-        user: toOmniUser({ ...existing, isDemo: true }),
-        workspace,
-        workspaces,
-        membership: {
-          id: member?.id ?? `wm_demo`,
-          workspaceId: workspace.id,
-          userId: existing.id,
-          role: member?.role ?? 'OWNER',
-          email: existing.email,
-          fullName: existing.name,
-          invitedBy: null,
-          joinedAt: member?.createdAt ?? existing.createdAt,
-        },
-      };
+      if (coreWorkspaces.length > 0) {
+        const workspaces = coreWorkspaces.map(toOmniWorkspace);
+        const workspace = workspaces[0]!;
+        const member = await repo.findWorkspaceMember(workspace.id, existing.id);
+        return {
+          user: toOmniUser({ ...existing, isDemo: true }),
+          workspace,
+          workspaces,
+          membership: {
+            id: member?.id ?? `wm_demo`,
+            workspaceId: workspace.id,
+            userId: existing.id,
+            role: member?.role ?? 'OWNER',
+            email: existing.email,
+            fullName: existing.name,
+            invitedBy: null,
+            joinedAt: member?.createdAt ?? existing.createdAt,
+          },
+        };
+      }
     }
 
     const created = await this.registerUser({
