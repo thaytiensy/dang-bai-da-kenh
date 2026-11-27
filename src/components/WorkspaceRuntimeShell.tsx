@@ -514,7 +514,14 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
           : [];
       const mediaAssetIds = payload.media?.id ? [payload.media.id] : [];
 
-      if (!payload.postId) {
+      const isExistingServerPost = Boolean(
+        payload.postId &&
+          payload.postId !== '#' &&
+          !payload.postId.startsWith('mock') &&
+          posts.some((p) => p.id === payload.postId)
+      );
+
+      if (!isExistingServerPost) {
         const createRes = await fetch('/api/v1/posts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-workspace-id': wsId },
@@ -534,7 +541,9 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         if (!createRes.ok || !createJson?.ok) {
           throw new Error(createJson?.error?.message || 'Không thể lưu bài viết.');
         }
-        return createJson.data.post as MasterPost;
+        const createdPost = createJson.data.post as MasterPost;
+        setPosts((prev) => [createdPost, ...prev.filter((p) => p.id !== createdPost.id)]);
+        return createdPost;
       }
 
       const variantPatches: Record<string, unknown> = {};
@@ -571,9 +580,11 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
       if (!patchRes.ok || !patchJson?.ok) {
         throw new Error(patchJson?.error?.message || 'Không thể cập nhật bài viết.');
       }
-      return patchJson.data.post as MasterPost;
+      const updatedPost = patchJson.data.post as MasterPost;
+      setPosts((prev) => [updatedPost, ...prev.filter((p) => p.id !== updatedPost.id)]);
+      return updatedPost;
     },
-    [activeWorkspaceApi]
+    [activeWorkspaceApi, posts]
   );
 
   const handleSelectWorkspace = async (workspaceId: string) => {
