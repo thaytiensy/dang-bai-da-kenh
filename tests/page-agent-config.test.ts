@@ -1,14 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  activateProSubscription,
   buildPageAgentSystemInstructions,
+  buildProQuickPayPayload,
+  createChecksummedProCode,
+  defaultCopilotSubscription,
+  evaluateCopilotExecutionAccess,
+  FREE_TRIAL_MAX_RUNS,
   GEMINI_OPENAI_ENDPOINT,
   GOOGLE_WORKSPACE_AFFILIATE,
   normalizeOpenAiEndpoint,
+  PRO_SUBSCRIPTION_PLANS,
+  recordFreeRunUsage,
   transformGeminiRequestBody,
   verifyGeminiApiKey,
+  verifyProActivationCode,
 } from '../src/lib/page-agent/gemini-config';
 
-describe('Cấu hình Page Agent & Google Gemini Affiliate', () => {
+describe('Cấu hình Page Agent, SaaS Freemium/Pro & Google Gemini Affiliate', () => {
   it('chuẩn hóa endpoint OpenAI-compatible của Google Gemini chính xác', () => {
     expect(GEMINI_OPENAI_ENDPOINT).toBe('https://generativelanguage.googleapis.com/v1beta/openai/');
     expect(normalizeOpenAiEndpoint(GEMINI_OPENAI_ENDPOINT)).toBe(
@@ -43,13 +52,90 @@ describe('Cấu hình Page Agent & Google Gemini Affiliate', () => {
     ]);
   });
 
-  it('tạo hướng dẫn hệ thống thuần tiếng Việt cho ứng dụng', () => {
-    const prompt = buildPageAgentSystemInstructions(
+  it('áp dụng đúng chính sách Freemium 5 lượt cơ bản & mở khóa toàn diện ở gói Pro', () => {
+    expect(FREE_TRIAL_MAX_RUNS).toBe(5);
+    expect(PRO_SUBSCRIPTION_PLANS).toHaveLength(2);
+    expect(PRO_SUBSCRIPTION_PLANS.map((p) => p.id)).toEqual(['monthly', 'yearly']);
+
+    let state = defaultCopilotSubscription();
+    for (let i = 0; i < 5; i += 1) {
+      const check = evaluateCopilotExecutionAccess(state, 'Mở Xưởng Nội Dung để soạn bài mới');
+      expect(check.allowed).toBe(true);
+      expect(check.remainingRuns).toBe(5 - i);
+      state = recordFreeRunUsage(state);
+    }
+
+    const sixthCheck = evaluateCopilotExecutionAccess(state, 'Xem Nhật Ký hoạt động hệ thống');
+    expect(sixthCheck.allowed).toBe(false);
+    expect(sixthCheck.reason).toBe('quota_exhausted');
+
+    const freshFree = defaultCopilotSubscription();
+    const deepCheck = evaluateCopilotExecutionAccess(
+      freshFree,
+      'Tự động điền biểu mẫu chiến dịch đăng bài đa kênh',
+    );
+    expect(deepCheck.allowed).toBe(false);
+    expect(deepCheck.reason).toBe('pro_feature_required');
+
+    const proState = activateProSubscription({
+      billingCycle: 'yearly',
+      method: 'qr_instant',
+      orderCode: 'PRO123456',
+    });
+    const proCheck = evaluateCopilotExecutionAccess(
+      proState,
+      'Tự động điền biểu mẫu chiến dịch đăng bài đa kênh',
+    );
+    expect(proCheck.allowed).toBe(true);
+    expect(proCheck.maxSteps).toBeGreaterThanOrEqual(24);
+  });
+
+  it('xác thực mã kích hoạt Pro hợp lệ và từ chối mã giả mạo', () => {
+    const validCode = createChecksummedProCode('TEAM1');
+    const validResult = verifyProActivationCode(validCode);
+    expect(validResult.ok).toBe(true);
+
+    const invalidResult = verifyProActivationCode('PRO-TEAM1-0000');
+    expect(invalidResult.ok).toBe(false);
+  });
+
+  it('tạo payload QR thanh toán VietQR khi đủ biến môi trường và fallback Zalo QR an toàn', () => {
+    const fallback = buildProQuickPayPayload({ planId: 'monthly', orderCode: 'PRO111222' });
+    expect(fallback.mode).toBe('zalo_qr');
+    expect(fallback.qrImageUrl).toBeNull();
+    expect(fallback.qrText).toContain('zalo.me');
+
+    const vietqr = buildProQuickPayPayload({
+      planId: 'yearly',
+      orderCode: 'PRO333444',
+      vietQrEnv: {
+        bankBin: '970422',
+        bankName: 'MB Bank',
+        accountNo: '0123456789',
+        accountName: 'BIGMAN',
+      },
+    });
+    expect(vietqr.mode).toBe('vietqr');
+    expect(vietqr.qrImageUrl).toContain('img.vietqr.io');
+    expect(vietqr.qrImageUrl).toContain('PRO333444');
+  });
+
+  it('tạo hướng dẫn hệ thống thuần tiếng Việt cho cả chế độ Cơ bản và Pro', () => {
+    const freePrompt = buildPageAgentSystemInstructions(
       'Đăng Bài Đa Kênh 3D',
       'Quản trị nội dung đa kênh',
+      'free',
     );
-    expect(prompt).toContain('tiếng Việt');
-    expect(prompt).toContain('Đăng Bài Đa Kênh 3D');
+    expect(freePrompt).toContain('tiếng Việt');
+    expect(freePrompt).toContain('Đăng Bài Đa Kênh 3D');
+
+    const proPrompt = buildPageAgentSystemInstructions(
+      'Đăng Bài Đa Kênh 3D',
+      'Quản trị nội dung đa kênh',
+      'pro',
+    );
+    expect(proPrompt).toContain('CHẾ ĐỘ PRO');
+    expect(proPrompt).toContain('điền biểu mẫu');
   });
 
   it('kiểm tra xác thực API key hợp lệ và xử lý lỗi 401 rõ ràng bằng tiếng Việt', async () => {
