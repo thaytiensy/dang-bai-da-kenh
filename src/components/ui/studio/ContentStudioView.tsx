@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   CheckCircle2,
   Copy,
   Download,
@@ -40,6 +41,7 @@ import {
 } from '@/utils/quickPostPack';
 import { StudioEditorPane } from './StudioEditorPane';
 import { LivePreviewPane } from './LivePreviewPane';
+import { AppBuilderWorkspace } from '@/components/ui/app-builder/AppBuilderWorkspace';
 
 const ALL_CHANNELS: ChannelId[] = [
   'facebook',
@@ -185,6 +187,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   const [quickPackLoading, setQuickPackLoading] = useState(false);
   const [serverQuickPack, setServerQuickPack] = useState<QuickPostPackOutput | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [appBuilderOpen, setAppBuilderOpen] = useState(false);
 
   const [variants, setVariants] = useState<Record<ChannelId, ChannelVariant>>(() => {
     const base = generateSixChannelVariants({
@@ -497,6 +500,14 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAppBuilderOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-gradient-to-r from-indigo-600 to-indigo-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:from-indigo-700 hover:to-indigo-800 cursor-pointer"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>Xưởng Tạo App & 7 Bot AI</span>
+          </button>
           {workspace.role !== 'VIEWER' && (
             <button
               type="button"
@@ -723,6 +734,40 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
                 <span>Tải Gói Đăng Nhanh (.txt)</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {appBuilderOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 sm:p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="relative w-full max-w-5xl rounded-2xl bg-white shadow-2xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setAppBuilderOpen(false)}
+              className="absolute top-3.5 right-3.5 z-50 rounded-xl bg-slate-800/80 hover:bg-slate-900 p-1.5 text-white transition-colors cursor-pointer"
+              aria-label="Đóng xưởng tạo app"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <AppBuilderWorkspace
+              workspace={workspace}
+              onApplyCampaignToStudio={(payload) => {
+                setEditingPostId(null);
+                setMasterTitle(payload.title);
+                setMasterContent(payload.sourceContent);
+                setCta(payload.cta);
+                setTone(payload.tone);
+                setPolicyMode(payload.policyMode);
+                if (payload.media) setMedia(payload.media);
+                setVariants(payload.variants);
+                setAppBuilderOpen(false);
+              }}
+              onClose={() => setAppBuilderOpen(false)}
+              onToast={onToast}
+            />
           </div>
         </div>
       )}
