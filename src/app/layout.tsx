@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import PageAgentCopilot from '@/components/page-agent/PageAgentCopilot';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -14,7 +15,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="vi">
-      <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">{children}</body>
+      <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
+        {children}
+        <PageAgentCopilot />
+      </body>
     </html>
   );
 }

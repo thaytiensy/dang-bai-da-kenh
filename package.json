@@ -14,6 +14,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@page-agent/core": "^1.12.4",
+    "@page-agent/page-controller": "^1.12.4",
     "@types/three": "^0.187.0",
     "lucide-react": "^1.81.0",
     "next": "^16.4.6",
