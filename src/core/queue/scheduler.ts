@@ -19,7 +19,6 @@ import {
   AdapterPublishPayload,
   ChannelAdapter,
   HttpClient,
-  MockScenario,
   createDefaultAdapterRegistry,
 } from '../../adapters/index';
 
@@ -88,7 +87,7 @@ export interface RunDueJobsOptions {
   limit?: number;
   workspaceId?: string;
   httpClient?: HttpClient;
-  mockScenarioByChannel?: Partial<Record<ChannelId, MockScenario>>;
+  adapters?: Partial<AdapterMap>;
   retryAfterSeconds?: number;
 }
 
@@ -474,7 +473,7 @@ export class Scheduler {
     now: Date,
     options: RunDueJobsOptions
   ): Promise<PublishJob> {
-    const adapter = this.adapters[job.channel];
+    const adapter = options.adapters?.[job.channel] ?? this.adapters[job.channel];
     const variant = await this.repo.findChannelVariantById(job.workspaceId, job.variantId);
     const account = await this.repo.findConnectedAccountById(job.workspaceId, job.accountId);
     const post = await this.repo.findPostById(job.workspaceId, job.postId);
@@ -518,7 +517,6 @@ export class Scheduler {
         vault: this.vault,
         httpClient: options.httpClient,
         now,
-        mockScenario: options.mockScenarioByChannel?.[job.channel],
         retryAfterSeconds: options.retryAfterSeconds,
       });
       const durationMs = Math.max(1, Date.now() - execStartMs);

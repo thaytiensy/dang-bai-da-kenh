@@ -11,7 +11,10 @@
     "start:raw": "next start -p 4410",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "check:fake": "node scripts/no-fake/check.mjs",
+    "audit:ui": "node scripts/no-fake/audit-ui.mjs",
+    "prepare": "node scripts/no-fake/setup-hooks.mjs"
   },
   "dependencies": {
     "@page-agent/core": "^1.12.4",

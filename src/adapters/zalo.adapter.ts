@@ -13,7 +13,6 @@ import {
   TokenRefreshResult,
   ValidationResult,
 } from './types';
-import { MockChannelAdapter } from './mock.adapter';
 
 const ALLOWED_ZALO_IMAGE_EXT = new Set(['jpg', 'jpeg', 'png']);
 
@@ -151,9 +150,6 @@ export class ZaloAdapter implements ChannelAdapter {
     const broadcast = Boolean(payload.platformOptions?.broadcast);
 
     if (account.mode === 'sandbox') {
-      if (ctx.mockScenario && ctx.mockScenario !== 'SUCCESS') {
-        return new MockChannelAdapter('zalo').publish(payload, account, ctx);
-      }
       const articleId = `zalo_thu_nghiem_${crypto.randomUUID().slice(0, 10)}`;
       return {
         ok: true,

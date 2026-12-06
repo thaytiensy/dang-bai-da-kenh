@@ -14,7 +14,6 @@ import {
   TokenRefreshResult,
   ValidationResult,
 } from './types';
-import { MockChannelAdapter } from './mock.adapter';
 
 const ALLOWED_TIKTOK_IMAGE_EXT = new Set(['jpg', 'jpeg', 'webp']);
 const ALLOWED_TIKTOK_VIDEO_EXT = new Set(['mp4', 'webm', 'mov']);
@@ -167,9 +166,6 @@ export class TikTokAdapter implements ChannelAdapter {
     const isPhotoMode = Boolean(validation.normalized?.isPhotoMode);
 
     if (account.mode === 'sandbox') {
-      if (ctx.mockScenario && ctx.mockScenario !== 'SUCCESS') {
-        return new MockChannelAdapter('tiktok').publish(payload, account, ctx);
-      }
       const publishId = `tt_thu_nghiem_${crypto.randomUUID().slice(0, 10)}`;
       return {
         ok: true,

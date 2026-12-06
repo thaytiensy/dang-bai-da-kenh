@@ -14,7 +14,6 @@ import {
   TokenRefreshResult,
   ValidationResult,
 } from './types';
-import { MockChannelAdapter } from './mock.adapter';
 
 export class InstagramAdapter implements ChannelAdapter {
   public readonly channel = 'instagram' as const;
@@ -135,9 +134,6 @@ export class InstagramAdapter implements ChannelAdapter {
     });
 
     if (account.mode === 'sandbox') {
-      if (ctx.mockScenario && ctx.mockScenario !== 'SUCCESS') {
-        return new MockChannelAdapter('instagram').publish(payload, account, ctx);
-      }
       const mediaId = `ig_thu_nghiem_${crypto.randomUUID().slice(0, 10)}`;
       return {
         ok: true,

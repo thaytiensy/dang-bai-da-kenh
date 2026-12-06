@@ -1,0 +1,45 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "no-fake-code: watch",
+      "type": "shell",
+      "command": "node",
+      "args": [
+        "scripts/no-fake/check.mjs",
+        "--watch"
+      ],
+      "isBackground": true,
+      "runOptions": {
+        "runOn": "folderOpen"
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "dedicated",
+        "showReuseMessage": false
+      },
+      "problemMatcher": {
+        "owner": "no-fake-code",
+        "source": "no-fake-code",
+        "fileLocation": [
+          "relative",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+):(\\d+): (error|warning) \\[([\\w-]+)\\] (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        },
+        "background": {
+          "activatesOnStart": true,
+          "beginsPattern": "^no-fake-code: scanned",
+          "endsPattern": "^no-fake-code: done"
+        }
+      }
+    }
+  ]
+}

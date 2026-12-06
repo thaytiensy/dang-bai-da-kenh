@@ -5,12 +5,6 @@ import {
 } from '../core/types/backend';
 import { CryptoVault } from '../core/security/crypto-vault';
 
-export type MockScenario =
-  | 'SUCCESS'
-  | 'TOKEN_EXPIRED_401'
-  | 'RATE_LIMIT_429'
-  | 'TRANSIENT_500';
-
 export interface AdapterPublishPayload {
   workspaceId: string;
   postId: string;
@@ -53,7 +47,6 @@ export interface AdapterContext {
   vault: CryptoVault;
   httpClient?: HttpClient;
   now?: Date;
-  mockScenario?: MockScenario;
   retryAfterSeconds?: number;
 }
 

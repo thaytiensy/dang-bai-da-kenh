@@ -6,7 +6,6 @@ import {
   CryptoVault,
   FacebookAdapter,
   InstagramAdapter,
-  MockChannelAdapter,
   ThreadsAdapter,
   TikTokAdapter,
   YouTubeAdapter,
@@ -15,6 +14,7 @@ import {
   isWithinZaloBroadcastWindowUtc7,
   measureThreadsLength,
 } from '@/core/backend-index';
+import { MockChannelAdapter } from './helpers/mock-channel-adapter';
 
 function makeSandboxAccount(channel: ChannelId, vault: CryptoVault): ConnectedAccount {
   const workspaceId = 'ws_sandbox_test';

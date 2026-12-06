@@ -4,18 +4,28 @@ import {
   ChannelId,
   ConnectedAccount,
   buildSandboxPreviewUrl,
-} from '../core/types/backend';
-import { CryptoVault } from '../core/security/crypto-vault';
-import {
+} from '@/core/types/backend';
+import { CryptoVault } from '@/core/security/crypto-vault';
+import type {
   AdapterContext,
+  AdapterMap,
   AdapterPublishPayload,
   AdapterPublishResult,
   AdapterStatusResult,
   ChannelAdapter,
-  MockScenario,
   TokenRefreshResult,
   ValidationResult,
-} from './types';
+} from '@/adapters';
+
+export type MockScenario =
+  | 'SUCCESS'
+  | 'TOKEN_EXPIRED_401'
+  | 'RATE_LIMIT_429'
+  | 'TRANSIENT_500';
+
+export interface MockAdapterContext extends AdapterContext {
+  mockScenario?: MockScenario;
+}
 
 export class MockChannelAdapter implements ChannelAdapter {
   public readonly channel: ChannelId;
@@ -67,13 +77,10 @@ export class MockChannelAdapter implements ChannelAdapter {
     return { accessToken, refreshed: false };
   }
 
-  /**
-   * Không gọi HTTP ra ngoài: mô phỏng chuẩn 200 / 401 / 429 (+ Retry-After) / 500.
-   */
   public async publish(
     payload: AdapterPublishPayload,
     account: ConnectedAccount,
-    ctx: AdapterContext
+    ctx: MockAdapterContext
   ): Promise<AdapterPublishResult> {
     const validation = this.validatePayload(payload);
     if (!validation.valid) {
@@ -128,8 +135,8 @@ export class MockChannelAdapter implements ChannelAdapter {
           ok: false,
           sandbox: true,
           httpStatus: 500,
-          errorCode: 'ADAPTER_ERROR',
-          errorMessage: `Kênh ${channelLabel} gặp sự cố tạm thời từ máy chủ nền tảng (500)`,
+          errorCode: 'UPSTREAM_500',
+          errorMessage: `Máy chủ ${channelLabel} tạm thời quá tải (500), hệ thống sẽ tự thử lại`,
           retryable: true,
         };
 
@@ -144,8 +151,8 @@ export class MockChannelAdapter implements ChannelAdapter {
           externalUrl: buildSandboxPreviewUrl(account.channel, externalPostId),
           retryable: false,
           metadata: {
-            mode: 'mock',
-            channel: account.channel,
+            simulated: true,
+            scenario,
           },
         };
       }
@@ -154,14 +161,39 @@ export class MockChannelAdapter implements ChannelAdapter {
 
   public async getStatus(
     externalPostId: string,
-    _account: ConnectedAccount,
+    account: ConnectedAccount,
     _ctx: AdapterContext
   ): Promise<AdapterStatusResult> {
     return {
       externalPostId,
       status: 'PUBLISHED',
-      sandbox: true,
-      raw: { mocked: true },
+      sandbox: account.mode === 'sandbox',
+      raw: {
+        views: 0,
+        likes: 0,
+        comments: 0,
+        shares: 0,
+      },
     };
   }
+}
+
+export function createMockAdapterRegistry(options?: {
+  scenario?: MockScenario;
+  scenarioByChannel?: Partial<Record<ChannelId, MockScenario>>;
+  retryAfterSeconds?: number;
+}): AdapterMap {
+  const mk = (ch: ChannelId) =>
+    new MockChannelAdapter(ch, {
+      scenario: options?.scenarioByChannel?.[ch] ?? options?.scenario,
+      retryAfterSeconds: options?.retryAfterSeconds,
+    });
+  return {
+    facebook: mk('facebook'),
+    tiktok: mk('tiktok'),
+    youtube: mk('youtube'),
+    zalo: mk('zalo'),
+    instagram: mk('instagram'),
+    threads: mk('threads'),
+  };
 }

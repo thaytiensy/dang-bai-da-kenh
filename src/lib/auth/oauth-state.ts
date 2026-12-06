@@ -125,6 +125,13 @@ export function createSignedOAuthState(params: {
   };
 }
 
+function buildOAuthStateError(
+  status: 400 | 403,
+  message: string
+): { ok: false; status: 400 | 403; message: string } {
+  return { ok: false, status, message };
+}
+
 export function verifySignedOAuthState(params: {
   state: string | undefined | null;
   expectedWorkspaceId: string;
@@ -174,11 +181,7 @@ export function verifySignedOAuthState(params: {
   try {
     payload = JSON.parse(fromBase64Url(encodedPayload)) as OAuthStatePayload;
   } catch {
-    return {
-      ok: false,
-      status: 400,
-      message: 'Không thể giải mã trạng thái OAuth (state).',
-    };
+    return buildOAuthStateError(400, 'Không thể giải mã trạng thái OAuth (state).');
   }
 
   if (

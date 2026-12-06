@@ -33,7 +33,7 @@ import type {
   ToneId,
   Workspace,
 } from '@/types/saas';
-import { GOLDEN_HOURS_UTC7, MEDIA_PRESETS, PLAN_SPECS } from '@/data/mockSaasData';
+import { GOLDEN_HOURS_UTC7, PLAN_SPECS } from '@/lib/constants/saas-specs';
 import { CHANNEL_META, CROP_MODE_LABELS, TONE_LABELS } from '@/utils/channelRules';
 import { PLAN_LABELS } from '@/utils/labels';
 
@@ -469,7 +469,7 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
               2. Hình Ảnh, Video & Lưới Vùng An Toàn
             </h3>
             <p className="text-xs text-slate-500">
-              Chọn mẫu có sẵn hoặc tải ảnh/video từ máy để kiểm tra khung 9:16
+              Tải ảnh hoặc video thật từ máy để kiểm tra khung 9:16 và vùng an toàn các kênh
             </p>
           </div>
 
@@ -493,38 +493,6 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
             )}
             <span>{mediaUploading ? 'Đang xử lý tệp...' : 'Tải tệp lên'}</span>
           </button>
-        </div>
-
-        {/* Bộ chọn mẫu có sẵn */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {MEDIA_PRESETS.map((preset) => {
-            const selected = media?.id === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                disabled={isViewer}
-                onClick={() => onSelectMedia({ ...preset })}
-                className={`flex items-center gap-2.5 rounded-xl border p-2 text-left transition cursor-pointer ${
-                  selected
-                    ? 'border-indigo-600 bg-indigo-50/70 ring-1 ring-indigo-600'
-                    : 'border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <img
-                  src={preset.url}
-                  alt={preset.name}
-                  className="h-11 w-9 shrink-0 rounded-lg object-cover border border-slate-200"
-                />
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-semibold text-slate-900">
-                    {preset.aspectLabel} · {preset.kind === 'video' ? 'Video' : 'Ảnh'}
-                  </p>
-                  <p className="truncate text-[10px] text-slate-500">{preset.name}</p>
-                </div>
-              </button>
-            );
-          })}
         </div>
 
         {media ? (

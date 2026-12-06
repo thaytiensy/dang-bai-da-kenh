@@ -28,7 +28,7 @@ import type {
   WorkspaceMember as ApiWorkspaceMember,
 } from '@/types/omni';
 import type { QuickPostPackOutput } from '@/core/export/quick-post-pack';
-import { PLAN_SPECS } from '@/data/mockSaasData';
+import { PLAN_SPECS } from '@/lib/constants/saas-specs';
 import { CHANNEL_META } from '@/utils/channelRules';
 import { PLAN_LABELS, ROLE_LABELS } from '@/utils/labels';
 import { SECTION_TO_ROUTE } from '@/utils/routes';
@@ -1248,13 +1248,18 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         }),
       });
       const json = await res.json();
-      if (!res.ok || !json?.ok) return null;
+      if (!res.ok || !json?.ok) {
+        showToast(json?.error?.message || 'Không thể xử lý tệp phương tiện lên máy chủ.', 'error');
+        return null;
+      }
       emitSceneEvent('media_upload', `Xử lý ảnh ${file.name}`);
       return {
         assetId: json.data.assetId as string,
         publicUrl: json.data.publicUrl as string,
       };
-    } catch {
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Lỗi kết nối khi tải tệp phương tiện.';
+      showToast(msg, 'error');
       return null;
     }
   };

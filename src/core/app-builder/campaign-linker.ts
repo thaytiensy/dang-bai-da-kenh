@@ -1,7 +1,6 @@
 import type { AppSpec, GeneratedApp } from './types';
 import type { ChannelId, ChannelVariant, MediaAsset, PolicyMode, ToneId, Workspace } from '@/types/saas';
 import { generateSixChannelVariants } from '@/utils/channelRules';
-import { MEDIA_PRESETS } from '@/data/mockSaasData';
 
 export interface CampaignPayloadFromApp {
   title: string;
@@ -9,7 +8,7 @@ export interface CampaignPayloadFromApp {
   cta: string;
   tone: ToneId;
   policyMode: PolicyMode;
-  media: MediaAsset;
+  media: MediaAsset | null;
   variants: Record<ChannelId, ChannelVariant>;
   generatedApp: GeneratedApp;
   assignedBots: {
@@ -22,7 +21,8 @@ export interface CampaignPayloadFromApp {
 
 export function buildCampaignFromGeneratedApp(
   app: GeneratedApp,
-  workspace: Workspace
+  workspace: Workspace,
+  media: MediaAsset | null = null
 ): CampaignPayloadFromApp {
   const spec = app.spec;
 
@@ -49,13 +49,6 @@ ${spec.features.map((f, i) => `• 0${i + 1}. ${f.name}: ${f.description}`).join
       tiktokShopProductTitle: spec.title,
     },
   });
-
-  // Assign media preset with app branding
-  const media: MediaAsset = {
-    ...MEDIA_PRESETS[0],
-    name: `Ảnh bìa ra mắt ${spec.title}`,
-    watermarkApplied: true,
-  };
 
   return {
     title,

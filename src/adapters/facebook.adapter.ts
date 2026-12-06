@@ -14,7 +14,6 @@ import {
   TokenRefreshResult,
   ValidationResult,
 } from './types';
-import { MockChannelAdapter } from './mock.adapter';
 
 const ALLOWED_FB_IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'bmp', 'gif', 'tiff', 'tif']);
 
@@ -121,9 +120,6 @@ export class FacebookAdapter implements ChannelAdapter {
     }
 
     if (account.mode === 'sandbox') {
-      if (ctx.mockScenario && ctx.mockScenario !== 'SUCCESS') {
-        return new MockChannelAdapter('facebook').publish(payload, account, ctx);
-      }
       const isReels = Boolean(validation.normalized?.isReels);
       const externalPostId = `fb_thu_nghiem_${crypto.randomUUID().slice(0, 10)}`;
       return {

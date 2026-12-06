@@ -9,6 +9,7 @@ import {
   getPeriodMonthUtc7,
   seedDemoData,
 } from '@/core/backend-index';
+import { createMockAdapterRegistry } from './helpers/mock-channel-adapter';
 
 async function setupSchedulerFixture(options?: { baseBackoffMs?: number; rng?: () => number }) {
   const repo = new LocalStoreRepository();
@@ -159,10 +160,12 @@ describe('Scheduler Idempotency, Staggering, Partial Fail, RetryFailedOnly & 429
     const run1 = await scheduler.runDueJobs({
       now: afterAllDue,
       workspaceId: ws.id,
-      mockScenarioByChannel: {
-        facebook: 'SUCCESS',
-        tiktok: 'TOKEN_EXPIRED_401',
-      },
+      adapters: createMockAdapterRegistry({
+        scenarioByChannel: {
+          facebook: 'SUCCESS',
+          tiktok: 'TOKEN_EXPIRED_401',
+        },
+      }),
     });
 
     expect(run1.claimed).toBe(2);
@@ -192,9 +195,11 @@ describe('Scheduler Idempotency, Staggering, Partial Fail, RetryFailedOnly & 429
     const run2 = await scheduler.runDueJobs({
       now: new Date(retryTime.getTime() + 60_000),
       workspaceId: ws.id,
-      mockScenarioByChannel: {
-        tiktok: 'SUCCESS',
-      },
+      adapters: createMockAdapterRegistry({
+        scenarioByChannel: {
+          tiktok: 'SUCCESS',
+        },
+      }),
     });
 
     expect(run2.claimed).toBe(1);
@@ -255,10 +260,12 @@ describe('Scheduler Idempotency, Staggering, Partial Fail, RetryFailedOnly & 429
       now: tRun1,
       workspaceId: ws.id,
       retryAfterSeconds: 90,
-      mockScenarioByChannel: {
-        facebook: 'RATE_LIMIT_429',
-        tiktok: 'TRANSIENT_500',
-      },
+      adapters: createMockAdapterRegistry({
+        scenarioByChannel: {
+          facebook: 'RATE_LIMIT_429',
+          tiktok: 'TRANSIENT_500',
+        },
+      }),
     });
     expect(res1.retrying).toBe(2);
 
@@ -272,9 +279,11 @@ describe('Scheduler Idempotency, Staggering, Partial Fail, RetryFailedOnly & 429
     const res2 = await scheduler.runDueJobs({
       now: tRun2,
       workspaceId: ws.id,
-      mockScenarioByChannel: {
-        tiktok: 'TRANSIENT_500',
-      },
+      adapters: createMockAdapterRegistry({
+        scenarioByChannel: {
+          tiktok: 'TRANSIENT_500',
+        },
+      }),
     });
     expect(res2.claimed).toBe(1);
     expect(res2.jobs[0]!.channel).toBe('tiktok');
@@ -287,10 +296,12 @@ describe('Scheduler Idempotency, Staggering, Partial Fail, RetryFailedOnly & 429
     const res3 = await scheduler.runDueJobs({
       now: tRun3,
       workspaceId: ws.id,
-      mockScenarioByChannel: {
-        facebook: 'SUCCESS',
-        tiktok: 'SUCCESS',
-      },
+      adapters: createMockAdapterRegistry({
+        scenarioByChannel: {
+          facebook: 'SUCCESS',
+          tiktok: 'SUCCESS',
+        },
+      }),
     });
     expect(res3.claimed).toBe(2);
     expect(res3.succeeded).toBe(2);

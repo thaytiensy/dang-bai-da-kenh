@@ -452,7 +452,12 @@ export function evaluateCopilotExecutionAccess(
 }
 
 export function generateProOrderCode(prefix = 'PRO'): string {
-  const randomDigits = Math.floor(100000 + Math.random() * 900000);
+  let randomDigits = 100000;
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const arr = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(arr);
+    randomDigits = 100000 + (arr[0]! % 900000);
+  }
   return `${prefix}${randomDigits}`;
 }
 
@@ -585,6 +590,10 @@ export function clearGeminiAuthConfig(): void {
   }
 }
 
+function buildGeminiVerifyFailure(message: string): { ok: boolean; message: string } {
+  return { ok: false, message };
+}
+
 export async function verifyGeminiApiKey(
   apiKey: string,
   fetchImpl: typeof fetch = fetch,
@@ -629,10 +638,9 @@ export async function verifyGeminiApiKey(
       message: `Không thể xác thực kết nối (mã HTTP ${response.status}).`,
     };
   } catch {
-    return {
-      ok: false,
-      message: 'Lỗi kết nối mạng tới máy chủ Google Gemini. Vui lòng kiểm tra Internet.',
-    };
+    return buildGeminiVerifyFailure(
+      'Lỗi kết nối mạng tới máy chủ Google Gemini. Vui lòng kiểm tra Internet.',
+    );
   }
 }
 

@@ -13,7 +13,6 @@ import {
   TokenRefreshResult,
   ValidationResult,
 } from './types';
-import { MockChannelAdapter } from './mock.adapter';
 
 export class YouTubeAdapter implements ChannelAdapter {
   public readonly channel = 'youtube' as const;
@@ -158,9 +157,6 @@ export class YouTubeAdapter implements ChannelAdapter {
     const hasPaidProductPlacement = Boolean(payload.platformOptions?.hasPaidProductPlacement);
 
     if (account.mode === 'sandbox') {
-      if (ctx.mockScenario && ctx.mockScenario !== 'SUCCESS') {
-        return new MockChannelAdapter('youtube').publish(payload, account, ctx);
-      }
       const videoId = `yt_thu_nghiem_${crypto.randomUUID().slice(0, 10)}`;
       return {
         ok: true,

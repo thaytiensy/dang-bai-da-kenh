@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ChannelId, Workspace } from '@/types/saas';
-import { PLAN_SPECS } from '@/data/mockSaasData';
+import { PLAN_SPECS } from '@/lib/constants/saas-specs';
 import { CHANNEL_META } from '@/utils/channelRules';
 import { PLAN_LABELS, ROLE_LABELS } from '@/utils/labels';
 import { ChannelIcon } from '@/components/ui/common/ChannelBadge';

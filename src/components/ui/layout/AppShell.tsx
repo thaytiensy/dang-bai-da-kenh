@@ -35,7 +35,7 @@ import type {
   Workspace,
   WorkspaceRole,
 } from '@/types/saas';
-import { PLAN_SPECS } from '@/data/mockSaasData';
+import { PLAN_SPECS } from '@/lib/constants/saas-specs';
 import { PLAN_LABELS, ROLE_LABELS } from '@/utils/labels';
 import { SECTION_TO_ROUTE } from '@/utils/routes';
 import {

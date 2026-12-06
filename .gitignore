@@ -33,3 +33,6 @@ coverage/
 .DS_Store
 Thumbs.db
 .vercel
+
+# secrets and saved login sessions (no-fake-code)
+.auth/

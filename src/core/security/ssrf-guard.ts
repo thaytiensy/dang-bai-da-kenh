@@ -57,19 +57,23 @@ export interface UrlSafetyCheckResult {
   normalizedUrl?: string;
 }
 
+function rejectedUrlResult(reason: string): UrlSafetyCheckResult {
+  return { safe: false, reason };
+}
+
 /**
  * Kiểm tra độ an toàn của URL trước khi thực hiện HTTP request ra bên ngoài
  */
 export function isSafeInternetUrl(urlStr: string): UrlSafetyCheckResult {
   if (!urlStr || typeof urlStr !== 'string') {
-    return { safe: false, reason: 'URL không được để trống.' };
+    return rejectedUrlResult('URL không được để trống.');
   }
 
   let parsed: URL;
   try {
     parsed = new URL(urlStr.trim());
   } catch {
-    return { safe: false, reason: 'Định dạng URL không hợp lệ.' };
+    return rejectedUrlResult('Định dạng URL không hợp lệ.');
   }
 
   // Chỉ cho phép giao thức http: và https:

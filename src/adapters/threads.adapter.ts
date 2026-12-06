@@ -16,7 +16,6 @@ import {
   TokenRefreshResult,
   ValidationResult,
 } from './types';
-import { MockChannelAdapter } from './mock.adapter';
 
 const ALLOWED_THREADS_IMAGE_EXT = new Set(['jpg', 'jpeg', 'png']);
 const ALLOWED_THREADS_VIDEO_EXT = new Set(['mp4', 'mov']);
@@ -178,9 +177,6 @@ export class ThreadsAdapter implements ChannelAdapter {
     const chunks = (validation.normalized?.chunks as string[] | undefined) ?? [payload.caption];
 
     if (account.mode === 'sandbox') {
-      if (ctx.mockScenario && ctx.mockScenario !== 'SUCCESS') {
-        return new MockChannelAdapter('threads').publish(payload, account, ctx);
-      }
       const rootId = `th_thu_nghiem_${crypto.randomUUID().slice(0, 10)}`;
       return {
         ok: true,

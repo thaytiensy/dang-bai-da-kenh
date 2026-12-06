@@ -24,7 +24,6 @@ import type {
 } from '@/types/saas';
 import type { MasterPost } from '@/types/omni';
 import type { QuickPostPackOutput } from '@/core/export/quick-post-pack';
-import { MEDIA_PRESETS } from '@/data/mockSaasData';
 import {
   applyAllSafeReplacements,
   applySingleReplacement,
@@ -178,7 +177,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     activePost?.policyMode ?? 'strict_ecommerce'
   );
   const [tone, setTone] = useState<ToneId>(activePost?.tone ?? 'soft_sell');
-  const [media, setMedia] = useState<MediaAsset | null>({ ...MEDIA_PRESETS[0] });
+  const [media, setMedia] = useState<MediaAsset | null>(null);
   const [activeChannel, setActiveChannel] = useState<ChannelId>('tiktok');
   const [aiGenerating, setAiGenerating] = useState(false);
   const [mediaUploading, setMediaUploading] = useState(false);
