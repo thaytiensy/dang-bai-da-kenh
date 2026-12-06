@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   SYSTEM_BOTS,
+  computeBotFleetFromStats,
   getBotById,
   getTotalSystemTokensSaved,
 } from '@/core/app-builder/bot-registry';
@@ -59,9 +60,22 @@ describe('Hệ Thống 7 Bot AI & Xưởng Tạo App Tự Động', () => {
     expect(phong?.name).toBe('Phong');
     expect(phong?.title).toContain('Đăng Bài Đa Kênh');
 
-    const stats = getTotalSystemTokensSaved();
-    expect(stats.totalTokensSaved).toBeGreaterThan(100000);
-    expect(stats.averageSavingsPercent).toBeGreaterThan(60);
+    const initialStats = getTotalSystemTokensSaved();
+    expect(initialStats.totalTokensSaved).toBe(0);
+    expect(initialStats.activeBotsCount).toBe(7);
+
+    const populatedBots = computeBotFleetFromStats({
+      generatedAppsCount: 2,
+      postsCount: 4,
+      postsWithMediaCount: 3,
+      variantsCount: 12,
+      succeededJobsCount: 5,
+      aiGenerationsCount: 6,
+      publishedDestinationsCount: 1,
+    });
+    const realStats = getTotalSystemTokensSaved(populatedBots);
+    expect(realStats.totalTokensSaved).toBeGreaterThan(0);
+    expect(realStats.averageSavingsPercent).toBe(68);
   });
 
   it('nhận diện chính xác ngành nghề kinh doanh từ hội thoại tự nhiên', () => {

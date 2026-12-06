@@ -70,6 +70,10 @@ export const updateMemberRoleSchema = z.object({
 
 export const upgradePlanSchema = z.object({
   planTier: planTierSchema,
+  action: z.enum(['create_order', 'verify_order', 'activate', 'downgrade']).optional(),
+  billingCycle: z.enum(['monthly', 'yearly']).optional(),
+  orderCode: z.string().trim().min(4).max(64).optional(),
+  activationCode: z.string().trim().min(4).max(128).optional(),
 });
 
 export const connectAccountSchema = z.object({
@@ -91,16 +95,6 @@ export const oauthCallbackSchema = z.object({
   state: z.string().trim().optional(),
   mode: authModeSchema.default('sandbox'),
   accountName: z.string().trim().min(2).max(100).optional(),
-});
-
-export const presignMediaSchema = z.object({
-  fileName: z.string().trim().min(1, 'Tên tệp không được để trống').max(200),
-  contentType: z
-    .string()
-    .trim()
-    .regex(/^(image|video)\//, 'Chỉ hỗ trợ tệp hình ảnh hoặc video'),
-  sizeBytes: z.number().int().positive('Kích thước tệp không hợp lệ').max(500 * 1024 * 1024, 'Dung lượng tối đa 500MB'),
-  cropMode: mediaCropModeSchema.default('smart_focus'),
 });
 
 export const createPostSchema = z.object({

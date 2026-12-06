@@ -140,6 +140,7 @@ export function verifySignedOAuthState(params: {
   expectedMode: AuthMode;
   cookieNonce?: string | null;
   requireCookieNonce?: boolean;
+  skipMemoryConsume?: boolean;
 }): { ok: true; payload: OAuthStatePayload } | { ok: false; status: 400 | 403; message: string } {
   const { state } = params;
   if (!state || typeof state !== 'string' || !state.includes('.')) {
@@ -249,15 +250,46 @@ export function verifySignedOAuthState(params: {
     }
   }
 
-  const consumedStore = getConsumedNonceStore();
-  if (consumedStore.has(payload.nonce)) {
+  if (!params.skipMemoryConsume) {
+    const consumedStore = getConsumedNonceStore();
+    if (consumedStore.has(payload.nonce)) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Mã trạng thái OAuth đã được sử dụng trước đó, vui lòng khởi tạo lại kết nối.',
+      };
+    }
+    consumedStore.set(payload.nonce, payload.exp);
+  }
+
+  return { ok: true, payload };
+}
+
+export async function verifyAndConsumeOAuthState(
+  params: {
+    state: string | undefined | null;
+    expectedWorkspaceId: string;
+    expectedUserId: string;
+    expectedChannel: ChannelId;
+    expectedMode: AuthMode;
+    cookieNonce?: string | null;
+    requireCookieNonce?: boolean;
+  },
+  consumeNonceDb: (nonce: string, expiresAtIso: string) => Promise<boolean>
+): Promise<{ ok: true; payload: OAuthStatePayload } | { ok: false; status: 400 | 403; message: string }> {
+  const verified = verifySignedOAuthState({ ...params, skipMemoryConsume: true });
+  if (!verified.ok) return verified;
+
+  const isFresh = await consumeNonceDb(
+    verified.payload.nonce,
+    new Date(verified.payload.exp).toISOString()
+  );
+  if (!isFresh) {
     return {
       ok: false,
       status: 400,
       message: 'Mã trạng thái OAuth đã được sử dụng trước đó, vui lòng khởi tạo lại kết nối.',
     };
   }
-  consumedStore.set(payload.nonce, payload.exp);
-
-  return { ok: true, payload };
+  return verified;
 }

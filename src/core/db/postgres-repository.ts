@@ -3,10 +3,13 @@ import crypto from 'node:crypto';
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 import type {
   AuthMode,
+  BillingOrderRecord,
   ChannelId,
   ChannelVariant,
   ConnectedAccount,
+  CopilotSubscriptionRecord,
   CustomDestination,
+  GeneratedAppRecord,
   PlanTier,
   Post,
   PublishJob,
@@ -237,6 +240,57 @@ function mapDestination(row: QueryResultRow): CustomDestination {
     lastStatus: row.last_status === null || row.last_status === undefined ? null : Number(row.last_status),
     lastError: row.last_error ? String(row.last_error) : null,
     createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapGeneratedApp(row: QueryResultRow): GeneratedAppRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    title: String(row.title),
+    slug: String(row.slug),
+    industry: String(row.industry),
+    spec: (row.spec ?? {}) as Record<string, unknown>,
+    htmlSource: String(row.html_source),
+    reactSource: String(row.react_source),
+    cssSource: String(row.css_source),
+    status: String(row.status),
+    createdAt: toIso(row.created_at),
+  };
+}
+
+function mapBillingOrder(row: QueryResultRow): BillingOrderRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    userId: String(row.user_id),
+    planTier: row.plan_tier as PlanTier,
+    billingCycle: row.billing_cycle as 'monthly' | 'yearly',
+    amountVnd: Number(row.amount_vnd ?? 0),
+    orderCode: String(row.order_code),
+    status: row.status as BillingOrderRecord['status'],
+    activationCode: row.activation_code ? String(row.activation_code) : null,
+    paidAt: toNullableIso(row.paid_at),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapCopilotSubscription(row: QueryResultRow): CopilotSubscriptionRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    workspaceId: row.workspace_id ? String(row.workspace_id) : null,
+    tier: row.tier as 'free' | 'pro',
+    billingCycle: row.billing_cycle ? (row.billing_cycle as 'monthly' | 'yearly') : null,
+    freeRunsUsed: Number(row.free_runs_used ?? 0),
+    proActivatedAt: toNullableIso(row.pro_activated_at),
+    proExpiresAt: toNullableIso(row.pro_expires_at),
+    activationMethod: row.activation_method
+      ? (row.activation_method as 'qr_instant' | 'activation_code')
+      : null,
+    orderCode: row.order_code ? String(row.order_code) : null,
     updatedAt: toIso(row.updated_at),
   };
 }
@@ -1091,6 +1145,173 @@ export class PostgresRepository implements AppExtendedRepository {
     const res = await this.query(
       'DELETE FROM custom_destinations WHERE workspace_id = $1 AND id = $2',
       [workspaceId, id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async createGeneratedApp(app: GeneratedAppRecord): Promise<GeneratedAppRecord> {
+    const res = await this.query(
+      `INSERT INTO generated_apps (
+         id, workspace_id, title, slug, industry, spec, html_source, react_source, css_source, status, created_at
+       ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11::timestamptz)
+       RETURNING *`,
+      [
+        app.id,
+        app.workspaceId,
+        app.title,
+        app.slug,
+        app.industry,
+        JSON.stringify(app.spec ?? {}),
+        app.htmlSource,
+        app.reactSource,
+        app.cssSource,
+        app.status,
+        app.createdAt,
+      ]
+    );
+    return mapGeneratedApp(res.rows[0]!);
+  }
+
+  public async listGeneratedApps(workspaceId: string): Promise<GeneratedAppRecord[]> {
+    const res = await this.query(
+      'SELECT * FROM generated_apps WHERE workspace_id = $1 ORDER BY created_at DESC',
+      [workspaceId]
+    );
+    return res.rows.map(mapGeneratedApp);
+  }
+
+  public async findGeneratedAppById(
+    workspaceId: string,
+    id: string
+  ): Promise<GeneratedAppRecord | null> {
+    const res = await this.query(
+      'SELECT * FROM generated_apps WHERE workspace_id = $1 AND id = $2 LIMIT 1',
+      [workspaceId, id]
+    );
+    return res.rows[0] ? mapGeneratedApp(res.rows[0]) : null;
+  }
+
+  public async deleteGeneratedApp(workspaceId: string, id: string): Promise<boolean> {
+    const res = await this.query(
+      'DELETE FROM generated_apps WHERE workspace_id = $1 AND id = $2',
+      [workspaceId, id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async createBillingOrder(order: BillingOrderRecord): Promise<BillingOrderRecord> {
+    const res = await this.query(
+      `INSERT INTO billing_orders (
+         id, workspace_id, user_id, plan_tier, billing_cycle, amount_vnd,
+         order_code, status, activation_code, paid_at, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11::timestamptz, $12::timestamptz)
+       RETURNING *`,
+      [
+        order.id,
+        order.workspaceId,
+        order.userId,
+        order.planTier,
+        order.billingCycle,
+        order.amountVnd,
+        order.orderCode,
+        order.status,
+        order.activationCode,
+        order.paidAt,
+        order.createdAt,
+        order.updatedAt,
+      ]
+    );
+    return mapBillingOrder(res.rows[0]!);
+  }
+
+  public async findBillingOrderByCode(
+    workspaceId: string,
+    orderCode: string
+  ): Promise<BillingOrderRecord | null> {
+    const res = await this.query(
+      'SELECT * FROM billing_orders WHERE workspace_id = $1 AND order_code = $2 LIMIT 1',
+      [workspaceId, orderCode]
+    );
+    return res.rows[0] ? mapBillingOrder(res.rows[0]) : null;
+  }
+
+  public async updateBillingOrder(
+    workspaceId: string,
+    id: string,
+    patch: Partial<BillingOrderRecord>
+  ): Promise<BillingOrderRecord | null> {
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    const push = (col: string, val: unknown, cast = '') => {
+      vals.push(val);
+      sets.push(`${col} = $${vals.length}${cast}`);
+    };
+    if (patch.status !== undefined) push('status', patch.status);
+    if (patch.activationCode !== undefined) push('activation_code', patch.activationCode);
+    if (patch.paidAt !== undefined) push('paid_at', patch.paidAt, '::timestamptz');
+    push('updated_at', patch.updatedAt ?? new Date().toISOString(), '::timestamptz');
+    vals.push(workspaceId, id);
+    const res = await this.query(
+      `UPDATE billing_orders SET ${sets.join(', ')} WHERE workspace_id = $${vals.length - 1} AND id = $${vals.length} RETURNING *`,
+      vals
+    );
+    return res.rows[0] ? mapBillingOrder(res.rows[0]) : null;
+  }
+
+  public async findCopilotSubscriptionByUser(
+    userId: string
+  ): Promise<CopilotSubscriptionRecord | null> {
+    const res = await this.query(
+      'SELECT * FROM copilot_subscriptions WHERE user_id = $1 LIMIT 1',
+      [userId]
+    );
+    return res.rows[0] ? mapCopilotSubscription(res.rows[0]) : null;
+  }
+
+  public async upsertCopilotSubscription(
+    sub: CopilotSubscriptionRecord
+  ): Promise<CopilotSubscriptionRecord> {
+    const res = await this.query(
+      `INSERT INTO copilot_subscriptions (
+         id, user_id, workspace_id, tier, billing_cycle, free_runs_used,
+         pro_activated_at, pro_expires_at, activation_method, order_code, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz, $9, $10, $11::timestamptz)
+       ON CONFLICT (user_id) DO UPDATE SET
+         workspace_id = EXCLUDED.workspace_id,
+         tier = EXCLUDED.tier,
+         billing_cycle = EXCLUDED.billing_cycle,
+         free_runs_used = EXCLUDED.free_runs_used,
+         pro_activated_at = EXCLUDED.pro_activated_at,
+         pro_expires_at = EXCLUDED.pro_expires_at,
+         activation_method = EXCLUDED.activation_method,
+         order_code = EXCLUDED.order_code,
+         updated_at = EXCLUDED.updated_at
+       RETURNING *`,
+      [
+        sub.id,
+        sub.userId,
+        sub.workspaceId,
+        sub.tier,
+        sub.billingCycle,
+        sub.freeRunsUsed,
+        sub.proActivatedAt,
+        sub.proExpiresAt,
+        sub.activationMethod,
+        sub.orderCode,
+        sub.updatedAt,
+      ]
+    );
+    return mapCopilotSubscription(res.rows[0]!);
+  }
+
+  public async consumeOAuthNonce(nonce: string, expiresAtIso: string): Promise<boolean> {
+    await this.query('DELETE FROM oauth_consumed_nonces WHERE expires_at <= NOW()');
+    const res = await this.query(
+      `INSERT INTO oauth_consumed_nonces (nonce, expires_at)
+       VALUES ($1, $2::timestamptz)
+       ON CONFLICT (nonce) DO NOTHING
+       RETURNING nonce`,
+      [nonce, expiresAtIso]
     );
     return (res.rowCount ?? 0) > 0;
   }

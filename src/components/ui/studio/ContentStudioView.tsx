@@ -79,7 +79,14 @@ interface ContentStudioViewProps {
   onOptimizeWithAi: (
     payload: StudioDraftPayload
   ) => Promise<{ post: MasterPost } | null>;
-  onPresignMedia: (file: File, cropMode: MediaAsset['cropMode']) => Promise<{ assetId: string; publicUrl: string } | null>;
+  onUploadMedia: (
+    file: File,
+    cropMode: MediaAsset['cropMode']
+  ) => Promise<{ assetId: string; publicUrl: string } | null>;
+  onAttachMediaToPost?: (
+    payload: StudioDraftPayload,
+    media: MediaAsset
+  ) => Promise<string | null>;
   onSchedulePost: (
     payload: StudioDraftPayload,
     dateStr: string,
@@ -152,7 +159,8 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   onSelectPost,
   onDeletePost,
   onOptimizeWithAi,
-  onPresignMedia,
+  onUploadMedia,
+  onAttachMediaToPost,
   onSchedulePost,
   onPublishNow,
   onFetchQuickPack,
@@ -320,16 +328,16 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
 
     setMediaUploading(true);
     try {
-      const presigned = await onPresignMedia(file, cropMode);
-      if (!presigned) {
+      const uploaded = await onUploadMedia(file, cropMode);
+      if (!uploaded) {
         return;
       }
-      setMedia({
-        id: presigned.assetId,
+      const nextMedia: MediaAsset = {
+        id: uploaded.assetId,
         name: file.name,
         kind: isVideo ? 'video' : 'image',
-        url: presigned.publicUrl,
-        previewUrl: presigned.publicUrl,
+        url: uploaded.publicUrl,
+        previewUrl: uploaded.publicUrl,
         width: 1080,
         height: 1920,
         durationSec: isVideo ? 35 : undefined,
@@ -339,9 +347,16 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         manualFocusY: 50,
         coverApplied: true,
         watermarkApplied: true,
-      });
+      };
+      setMedia(nextMedia);
+      if (onAttachMediaToPost) {
+        const persistedPostId = await onAttachMediaToPost(currentPayload(), nextMedia);
+        if (persistedPostId) {
+          setEditingPostId(persistedPostId);
+        }
+      }
       onToast(
-        `Đã tải lên "${file.name}" và lưu bền vững trên Vercel Blob.`,
+        `Đã tải lên "${file.name}" lên Vercel Blob và tự động gắn vào bản nháp.`,
         'success'
       );
     } finally {

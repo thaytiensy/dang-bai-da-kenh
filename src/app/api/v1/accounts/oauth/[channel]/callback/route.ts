@@ -7,7 +7,7 @@ import {
 import {
   clearOAuthNonceCookie,
   getOAuthNonceCookie,
-  verifySignedOAuthState,
+  verifyAndConsumeOAuthState,
 } from '@/lib/auth/oauth-state';
 import { handleRouteError, requireTenantContext } from '@/lib/auth/tenant';
 import { CHANNEL_SPECS } from '@/lib/constants/plans';
@@ -41,15 +41,18 @@ async function handleCallback(
 
   const channel = channelParsed.data;
   const cookieNonce = getOAuthNonceCookie(request);
-  const stateCheck = verifySignedOAuthState({
-    state: parsed.data.state,
-    expectedWorkspaceId: tenant.ctx.workspace.id,
-    expectedUserId: tenant.ctx.user.id,
-    expectedChannel: channel,
-    expectedMode: parsed.data.mode,
-    cookieNonce,
-    requireCookieNonce,
-  });
+  const stateCheck = await verifyAndConsumeOAuthState(
+    {
+      state: parsed.data.state,
+      expectedWorkspaceId: tenant.ctx.workspace.id,
+      expectedUserId: tenant.ctx.user.id,
+      expectedChannel: channel,
+      expectedMode: parsed.data.mode,
+      cookieNonce,
+      requireCookieNonce,
+    },
+    (nonce, expiresAtIso) => appRuntime.consumeOAuthNonce(nonce, expiresAtIso)
+  );
 
   if (!stateCheck.ok) {
     const errRes = fail(stateCheck.status, 'INVALID_OAUTH_STATE', stateCheck.message, {

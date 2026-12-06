@@ -27,6 +27,9 @@ import {
   type WorkspaceMember as CoreWorkspaceMember,
   type WorkspaceRole as CoreWorkspaceRole,
   CustomDestination,
+  GeneratedAppRecord,
+  BillingOrderRecord,
+  CopilotSubscriptionRecord,
   UniversalWebhookAdapter,
   type WebhookTestResult,
   type WebhookDispatchResult,
@@ -1988,35 +1991,39 @@ export const appRuntime = {
     });
   },
 
-  async presignMedia(
-    workspaceId: string,
-    input: {
-      fileName: string;
-      contentType: string;
-      sizeBytes: number;
-      cropMode: MediaCropMode;
-    }
-  ) {
-    const assetId = crypto.randomUUID();
-    const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const objectKey = `khong-gian/${workspaceId}/phuong-tien/${assetId}-${safeName}`;
-    const publicBase =
-      process.env.R2_PUBLIC_BASE_URL || 'https://dang-bai-da-kenh.vercel.app/tep-mau';
-
+  buildMediaProcessingPlan(input: {
+    fileName: string;
+    contentType: string;
+    sizeBytes: number;
+    cropMode: MediaCropMode;
+    width?: number;
+    height?: number;
+    durationSec?: number;
+    watermarkImageUrl?: string;
+  }) {
+    const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'tep-media';
     const isVideo = input.contentType.startsWith('video/');
+    const width = input.width && input.width > 0 ? Math.round(input.width) : 1080;
+    const height = input.height && input.height > 0 ? Math.round(input.height) : 1920;
+    const durationSec = isVideo
+      ? input.durationSec && input.durationSec > 0
+        ? Math.round(input.durationSec)
+        : 30
+      : undefined;
+
     const mediaSpecAsset = {
       filename: safeName,
       kind: (isVideo ? 'video' : 'image') as 'video' | 'image',
       mimeType: input.contentType,
-      width: 1080,
-      height: 1920,
+      width,
+      height,
       fileSizeBytes: input.sizeBytes,
-      durationSec: isVideo ? 30 : undefined,
+      durationSec,
     };
 
     const cropPlan = calculateCropPlan({
-      sourceWidth: 1080,
-      sourceHeight: 1920,
+      sourceWidth: width,
+      sourceHeight: height,
       targetWidth: UNIVERSAL_9_16_SAFE_ZONE.canvasWidth,
       targetHeight: UNIVERSAL_9_16_SAFE_ZONE.canvasHeight,
       mode: toAiCropMode(input.cropMode),
@@ -2024,19 +2031,21 @@ export const appRuntime = {
     });
 
     const coverPlan = computeCoverPlan({
-      durationSec: isVideo ? 30 : 5,
+      durationSec: durationSec ?? 5,
       hookText: safeName,
       targetWidth: 1080,
       targetHeight: 1920,
     });
 
-    const watermarkPlan = computeWatermarkPlan({
-      logo: { url: `${publicBase}/logo.png`, width: 200, height: 80, opacity: 0.9 },
-      targetWidth: 1080,
-      targetHeight: 1920,
-      is916: true,
-      preferredCorner: DEFAULT_WATERMARK_9_16.corner,
-    });
+    const watermarkPlan = input.watermarkImageUrl
+      ? computeWatermarkPlan({
+          logo: { url: input.watermarkImageUrl, width: 200, height: 80, opacity: 0.9 },
+          targetWidth: 1080,
+          targetHeight: 1920,
+          is916: true,
+          preferredCorner: DEFAULT_WATERMARK_9_16.corner,
+        })
+      : null;
 
     const mediaPlan = buildChannelMediaPlan({
       asset: mediaSpecAsset,
@@ -2047,12 +2056,10 @@ export const appRuntime = {
     const tiktokWarnings = validateMediaForChannel(mediaSpecAsset, 'tiktok');
 
     return {
-      assetId,
-      workspaceId,
-      objectKey,
-      uploadUrl: `${publicBase}/tai-len/${objectKey}?chu-ky=thu-nghiem`,
-      publicUrl: `${publicBase}/${objectKey}`,
       cropMode: input.cropMode,
+      width,
+      height,
+      durationSec,
       safeZoneSpec: {
         frameWidth: UNIVERSAL_9_16_SAFE_ZONE.canvasWidth,
         frameHeight: UNIVERSAL_9_16_SAFE_ZONE.canvasHeight,
@@ -2067,7 +2074,6 @@ export const appRuntime = {
         mediaPlan,
         warnings: tiktokWarnings,
       },
-      expiresInSeconds: 900,
     };
   },
 
@@ -2491,6 +2497,250 @@ export const appRuntime = {
       database: 'local',
       blobConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim()),
       status: 'hoat-dong-tot',
+    };
+  },
+
+  async consumeOAuthNonce(nonce: string, expiresAtIso: string): Promise<boolean> {
+    const { repo } = getRuntime();
+    return repo.consumeOAuthNonce(nonce, expiresAtIso);
+  },
+
+  async createBillingOrder(params: {
+    workspaceId: string;
+    userId: string;
+    planTier: PlanTier;
+    billingCycle: 'monthly' | 'yearly';
+  }): Promise<BillingOrderRecord> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(params.workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const plan = SUBSCRIPTION_PLANS[params.planTier];
+    const amountVnd =
+      params.billingCycle === 'yearly'
+        ? plan.monthlyPriceVnd * 10
+        : plan.monthlyPriceVnd;
+    const now = new Date().toISOString();
+    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const orderCode = `GOI-${params.planTier}-${suffix}`;
+    return repo.createBillingOrder({
+      id: `ord_${crypto.randomUUID()}`,
+      workspaceId: params.workspaceId,
+      userId: params.userId,
+      planTier: params.planTier,
+      billingCycle: params.billingCycle,
+      amountVnd,
+      orderCode,
+      status: 'PENDING',
+      activationCode: null,
+      paidAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+
+  async findBillingOrderByCode(
+    workspaceId: string,
+    orderCode: string
+  ): Promise<BillingOrderRecord | null> {
+    return getRuntime().repo.findBillingOrderByCode(workspaceId, orderCode);
+  },
+
+  async markBillingOrderPaid(params: {
+    workspaceId: string;
+    userId: string;
+    planTier: PlanTier;
+    billingCycle?: 'monthly' | 'yearly';
+    orderCode?: string;
+    activationCode: string;
+  }): Promise<BillingOrderRecord> {
+    const { repo } = getRuntime();
+    const now = new Date().toISOString();
+    if (params.orderCode) {
+      const existing = await repo.findBillingOrderByCode(params.workspaceId, params.orderCode);
+      if (existing) {
+        const updated = await repo.updateBillingOrder(params.workspaceId, existing.id, {
+          status: 'PAID',
+          activationCode: params.activationCode,
+          paidAt: now,
+          updatedAt: now,
+        });
+        if (updated) return updated;
+      }
+    }
+    const cycle = params.billingCycle ?? 'monthly';
+    const plan = SUBSCRIPTION_PLANS[params.planTier];
+    const amountVnd = cycle === 'yearly' ? plan.monthlyPriceVnd * 10 : plan.monthlyPriceVnd;
+    return repo.createBillingOrder({
+      id: `ord_${crypto.randomUUID()}`,
+      workspaceId: params.workspaceId,
+      userId: params.userId,
+      planTier: params.planTier,
+      billingCycle: cycle,
+      amountVnd,
+      orderCode: params.orderCode || `ACT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      status: 'PAID',
+      activationCode: params.activationCode,
+      paidAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+
+  async getCopilotSubscription(userId: string, workspaceId?: string): Promise<CopilotSubscriptionRecord> {
+    const { repo } = getRuntime();
+    const existing = await repo.findCopilotSubscriptionByUser(userId);
+    if (existing) {
+      if (
+        existing.tier === 'pro' &&
+        existing.proExpiresAt &&
+        new Date(existing.proExpiresAt).getTime() <= Date.now()
+      ) {
+        return repo.upsertCopilotSubscription({
+          ...existing,
+          tier: 'free',
+          billingCycle: null,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return existing;
+    }
+    const now = new Date().toISOString();
+    return {
+      id: `cop_${userId}`,
+      userId,
+      workspaceId: workspaceId ?? null,
+      tier: 'free',
+      billingCycle: null,
+      freeRunsUsed: 0,
+      proActivatedAt: null,
+      proExpiresAt: null,
+      activationMethod: null,
+      orderCode: null,
+      updatedAt: now,
+    };
+  },
+
+  async recordCopilotFreeRun(
+    userId: string,
+    workspaceId: string | null,
+    maxFreeRuns = 5
+  ): Promise<CopilotSubscriptionRecord> {
+    const { repo } = getRuntime();
+    const current = await this.getCopilotSubscription(userId, workspaceId ?? undefined);
+    if (current.tier === 'pro') {
+      return current;
+    }
+    if (current.freeRunsUsed >= maxFreeRuns) {
+      throw new StoreError(
+        402,
+        'QUOTA_EXHAUSTED',
+        `Bạn đã sử dụng hết ${maxFreeRuns}/${maxFreeRuns} lượt trải nghiệm Trợ lý AI Cơ bản.`
+      );
+    }
+    return repo.upsertCopilotSubscription({
+      ...current,
+      workspaceId: workspaceId ?? current.workspaceId,
+      freeRunsUsed: Math.min(maxFreeRuns, current.freeRunsUsed + 1),
+      updatedAt: new Date().toISOString(),
+    });
+  },
+
+  async activateCopilotPro(params: {
+    userId: string;
+    workspaceId: string | null;
+    billingCycle: 'monthly' | 'yearly';
+    activationMethod: 'qr_instant' | 'activation_code';
+    orderCode: string;
+  }): Promise<CopilotSubscriptionRecord> {
+    const { repo } = getRuntime();
+    const current = await this.getCopilotSubscription(params.userId, params.workspaceId ?? undefined);
+    const now = new Date();
+    const days = params.billingCycle === 'yearly' ? 365 : 30;
+    const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+    return repo.upsertCopilotSubscription({
+      ...current,
+      workspaceId: params.workspaceId ?? current.workspaceId,
+      tier: 'pro',
+      billingCycle: params.billingCycle,
+      proActivatedAt: now.toISOString(),
+      proExpiresAt: expiresAt.toISOString(),
+      activationMethod: params.activationMethod,
+      orderCode: params.orderCode,
+      updatedAt: now.toISOString(),
+    });
+  },
+
+  async resetCopilotToFree(userId: string, workspaceId: string | null): Promise<CopilotSubscriptionRecord> {
+    const { repo } = getRuntime();
+    const current = await this.getCopilotSubscription(userId, workspaceId ?? undefined);
+    return repo.upsertCopilotSubscription({
+      ...current,
+      workspaceId: workspaceId ?? current.workspaceId,
+      tier: 'free',
+      billingCycle: null,
+      proActivatedAt: null,
+      proExpiresAt: null,
+      activationMethod: null,
+      orderCode: null,
+      updatedAt: new Date().toISOString(),
+    });
+  },
+
+  async saveGeneratedApp(record: GeneratedAppRecord): Promise<GeneratedAppRecord> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(record.workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    const saved = await repo.createGeneratedApp(record);
+    await repo.incrementUsageCounter(record.workspaceId, getPeriodMonthUtc7(), {
+      aiGenerations: 1,
+    });
+    return saved;
+  },
+
+  async listGeneratedApps(workspaceId: string): Promise<GeneratedAppRecord[]> {
+    return getRuntime().repo.listGeneratedApps(workspaceId);
+  },
+
+  async deleteGeneratedApp(workspaceId: string, id: string): Promise<boolean> {
+    return getRuntime().repo.deleteGeneratedApp(workspaceId, id);
+  },
+
+  async getBotFleetStats(workspaceId: string): Promise<{
+    generatedAppsCount: number;
+    postsCount: number;
+    postsWithMediaCount: number;
+    variantsCount: number;
+    succeededJobsCount: number;
+    aiGenerationsCount: number;
+    publishedDestinationsCount: number;
+  }> {
+    const { repo } = getRuntime();
+    const [apps, posts, jobs, counter, destinations] = await Promise.all([
+      repo.listGeneratedApps(workspaceId),
+      repo.listPosts(workspaceId),
+      repo.listPublishJobs(workspaceId),
+      repo.getUsageCounter(workspaceId, getPeriodMonthUtc7()),
+      repo.listCustomDestinations(workspaceId),
+    ]);
+
+    let variantsCount = 0;
+    for (const post of posts) {
+      const vars = await repo.listChannelVariantsByPost(workspaceId, post.id);
+      variantsCount += vars.length;
+    }
+
+    return {
+      generatedAppsCount: apps.length,
+      postsCount: posts.length,
+      postsWithMediaCount: posts.filter((p) => p.mediaUrls && p.mediaUrls.length > 0).length,
+      variantsCount,
+      succeededJobsCount: jobs.filter((j) => j.status === 'SUCCEEDED').length,
+      aiGenerationsCount: counter?.aiGenerations ?? 0,
+      publishedDestinationsCount: destinations.length,
     };
   },
 };

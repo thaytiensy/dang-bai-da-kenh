@@ -404,3 +404,52 @@ export interface CustomDestination {
   lastStatus?: number | null;
   lastError?: string | null;
 }
+
+export interface GeneratedAppRecord {
+  id: string;
+  workspaceId: string;
+  title: string;
+  slug: string;
+  industry: string;
+  spec: Record<string, unknown>;
+  htmlSource: string;
+  reactSource: string;
+  cssSource: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface BillingOrderRecord {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  planTier: PlanTier;
+  billingCycle: 'monthly' | 'yearly';
+  amountVnd: number;
+  orderCode: string;
+  status: 'PENDING' | 'PAID' | 'CANCELED';
+  activationCode: string | null;
+  paidAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CopilotSubscriptionRecord {
+  id: string;
+  userId: string;
+  workspaceId: string | null;
+  tier: 'free' | 'pro';
+  billingCycle: 'monthly' | 'yearly' | null;
+  freeRunsUsed: number;
+  proActivatedAt: string | null;
+  proExpiresAt: string | null;
+  activationMethod: 'qr_instant' | 'activation_code' | null;
+  orderCode: string | null;
+  updatedAt: string;
+}
+
+export interface OAuthConsumedNonceRecord {
+  nonce: string;
+  expiresAt: string;
+  consumedAt: string;
+}

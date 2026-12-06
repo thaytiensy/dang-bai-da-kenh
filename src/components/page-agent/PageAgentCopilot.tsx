@@ -28,7 +28,6 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  activateProSubscription,
   buildPageAgentSystemInstructions,
   buildProQuickPayPayload,
   clearGeminiAuthConfig,
@@ -40,8 +39,8 @@ import {
   generateProOrderCode,
   getRemainingFreeRuns,
   GOOGLE_WORKSPACE_AFFILIATE,
-  loadCopilotSubscription,
   loadGeminiAuthConfig,
+  normalizeCopilotSubscription,
   normalizeOpenAiEndpoint,
   PRO_SUBSCRIPTION_PLANS,
   PRO_SUPPORT_CONTACT,
@@ -204,6 +203,44 @@ export default function PageAgentCopilot({
   const agentRef = useRef<{ stop: () => Promise<void>; dispose: () => void } | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
 
+  const fetchServerCopilotSubscription = useCallback(async (): Promise<CopilotSubscriptionState | null> => {
+    try {
+      const res = await fetch('/api/v1/billing/copilot-status', {
+        method: 'GET',
+        credentials: 'include',
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (!json?.ok || !json?.data?.subscription) return null;
+      return normalizeCopilotSubscription(json.data.subscription);
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const persistServerFreeRun = useCallback(
+    async (fallbackState: CopilotSubscriptionState): Promise<CopilotSubscriptionState> => {
+      try {
+        const res = await fetch('/api/v1/billing/copilot-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ action: 'record_free_run' }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.ok && json?.data?.subscription) {
+            return normalizeCopilotSubscription(json.data.subscription);
+          }
+        }
+      } catch {
+        // Bỏ qua khi chưa đăng nhập
+      }
+      return recordFreeRunUsage(fallbackState);
+    },
+    []
+  );
+
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
@@ -214,13 +251,17 @@ export default function PageAgentCopilot({
         setApiKeyInput(savedAuth.apiKey);
         setSelectedModel(savedAuth.model);
       }
-      setSubscription(loadCopilotSubscription());
       setProOrderCode(generateProOrderCode('PRO'));
+    });
+    void fetchServerCopilotSubscription().then((serverSub) => {
+      if (active && serverSub) {
+        setSubscription(serverSub);
+      }
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [fetchServerCopilotSubscription]);
 
   useEffect(() => {
     logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -345,12 +386,7 @@ export default function PageAgentCopilot({
         });
         return;
       }
-      const upgraded = activateProSubscription({
-        billingCycle: selectedProCycle,
-        method: 'qr_instant',
-        orderCode: proOrderCode,
-        currentRunsUsed: subscription.freeRunsUsed,
-      });
+      const upgraded = normalizeCopilotSubscription(json.data?.subscription);
       setSubscription(upgraded);
       setLiveStatus('Pro · Không giới hạn');
       setProModalFeedback({
@@ -389,13 +425,7 @@ export default function PageAgentCopilot({
         });
         return;
       }
-      const cycle = json.data?.billingCycle === 'yearly' ? 'yearly' : 'monthly';
-      const upgraded = activateProSubscription({
-        billingCycle: cycle,
-        method: 'activation_code',
-        orderCode: proActivationCodeInput.trim().toUpperCase(),
-        currentRunsUsed: subscription.freeRunsUsed,
-      });
+      const upgraded = normalizeCopilotSubscription(json.data?.subscription);
       setSubscription(upgraded);
       setProActivationCodeInput('');
       setLiveStatus('Pro · Không giới hạn');
@@ -491,7 +521,7 @@ export default function PageAgentCopilot({
     const taskText = (rawCommand ?? commandInput).trim();
     if (!taskText || isRunning) return;
 
-    const latestSub = loadCopilotSubscription();
+    const latestSub = (await fetchServerCopilotSubscription()) ?? subscription;
     setSubscription(latestSub);
     const accessCheck = evaluateCopilotExecutionAccess(latestSub, taskText);
 
@@ -516,7 +546,8 @@ export default function PageAgentCopilot({
       const sampleNav = tryBasicSampleNavigation(taskText);
       if (sampleNav.matched) {
         if (!rawCommand) setCommandInput('');
-        const updatedSub = recordFreeRunUsage(latestSub);
+        const updatedSub =
+          latestSub.tier === 'free' ? await persistServerFreeRun(latestSub) : latestSub;
         setSubscription(updatedSub);
         const left = getRemainingFreeRuns(updatedSub);
         pushLog({ kind: 'user', text: taskText });
@@ -650,7 +681,7 @@ export default function PageAgentCopilot({
       const result = await agent.execute(taskText);
 
       const updatedSub =
-        accessCheck.tier === 'free' ? recordFreeRunUsage(latestSub) : latestSub;
+        accessCheck.tier === 'free' ? await persistServerFreeRun(latestSub) : latestSub;
       setSubscription(updatedSub);
 
       if (result.success) {
@@ -1360,8 +1391,25 @@ export default function PageAgentCopilot({
                     <span>Đang ở chế độ Trợ lý AI Pro</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setSubscription(resetCopilotToFree());
+                      onClick={async () => {
+                        try {
+                          const res = await fetch('/api/v1/billing/copilot-status', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            credentials: 'include',
+                            body: JSON.stringify({ action: 'reset_to_free' }),
+                          });
+                          if (res.ok) {
+                            const json = await res.json();
+                            if (json?.ok && json?.data?.subscription) {
+                              setSubscription(normalizeCopilotSubscription(json.data.subscription));
+                            }
+                          } else {
+                            setSubscription(resetCopilotToFree());
+                          }
+                        } catch {
+                          setSubscription(resetCopilotToFree());
+                        }
                         setProModalFeedback({
                           ok: true,
                           text: 'Đã chuyển về chế độ Cơ bản (5 lượt thử) để xem thử.',

@@ -19,6 +19,10 @@ import {
   Workspace,
   WorkspaceMember,
   CustomDestination,
+  GeneratedAppRecord,
+  BillingOrderRecord,
+  CopilotSubscriptionRecord,
+  OAuthConsumedNonceRecord,
   buildOAuthCallbackPath,
 } from '../types/backend';
 import { CryptoVault } from '../security/crypto-vault';
@@ -35,6 +39,10 @@ export interface DatabaseState {
   publishJobs: PublishJob[];
   publishLogs: PublishLog[];
   customDestinations: CustomDestination[];
+  generatedApps: GeneratedAppRecord[];
+  billingOrders: BillingOrderRecord[];
+  copilotSubscriptions: CopilotSubscriptionRecord[];
+  oauthConsumedNonces: OAuthConsumedNonceRecord[];
 }
 
 function emptyState(): DatabaseState {
@@ -50,6 +58,10 @@ function emptyState(): DatabaseState {
     publishJobs: [],
     publishLogs: [],
     customDestinations: [],
+    generatedApps: [],
+    billingOrders: [],
+    copilotSubscriptions: [],
+    oauthConsumedNonces: [],
   };
 }
 
@@ -128,6 +140,24 @@ export interface Repository {
   listCustomDestinations(workspaceId: string): Promise<CustomDestination[]>;
   updateCustomDestination(workspaceId: string, id: string, patch: Partial<CustomDestination>): Promise<CustomDestination | null>;
   deleteCustomDestination(workspaceId: string, id: string): Promise<boolean>;
+
+  createGeneratedApp(app: GeneratedAppRecord): Promise<GeneratedAppRecord>;
+  listGeneratedApps(workspaceId: string): Promise<GeneratedAppRecord[]>;
+  findGeneratedAppById(workspaceId: string, id: string): Promise<GeneratedAppRecord | null>;
+  deleteGeneratedApp(workspaceId: string, id: string): Promise<boolean>;
+
+  createBillingOrder(order: BillingOrderRecord): Promise<BillingOrderRecord>;
+  findBillingOrderByCode(workspaceId: string, orderCode: string): Promise<BillingOrderRecord | null>;
+  updateBillingOrder(
+    workspaceId: string,
+    id: string,
+    patch: Partial<BillingOrderRecord>
+  ): Promise<BillingOrderRecord | null>;
+
+  findCopilotSubscriptionByUser(userId: string): Promise<CopilotSubscriptionRecord | null>;
+  upsertCopilotSubscription(sub: CopilotSubscriptionRecord): Promise<CopilotSubscriptionRecord>;
+
+  consumeOAuthNonce(nonce: string, expiresAtIso: string): Promise<boolean>;
 };
 
 export interface LocalStoreRepositoryOptions {
@@ -165,6 +195,10 @@ export class LocalStoreRepository implements Repository {
         publishJobs: parsed.publishJobs ?? [],
         publishLogs: parsed.publishLogs ?? [],
         customDestinations: parsed.customDestinations ?? [],
+        generatedApps: parsed.generatedApps ?? [],
+        billingOrders: parsed.billingOrders ?? [],
+        copilotSubscriptions: parsed.copilotSubscriptions ?? [],
+        oauthConsumedNonces: parsed.oauthConsumedNonces ?? [],
       };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -676,6 +710,123 @@ export class LocalStoreRepository implements Repository {
     const deleted = this.state.customDestinations.length < beforeLen;
     if (deleted && !this.inTx) await this.persist();
     return deleted;
+  }
+
+  public async createGeneratedApp(app: GeneratedAppRecord): Promise<GeneratedAppRecord> {
+    await this.ensureLoaded();
+    const record = clone(app);
+    this.state.generatedApps.push(record);
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async listGeneratedApps(workspaceId: string): Promise<GeneratedAppRecord[]> {
+    await this.ensureLoaded();
+    return this.state.generatedApps
+      .filter((a) => a.workspaceId === workspaceId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(clone);
+  }
+
+  public async findGeneratedAppById(
+    workspaceId: string,
+    id: string
+  ): Promise<GeneratedAppRecord | null> {
+    await this.ensureLoaded();
+    const found = this.state.generatedApps.find((a) => a.workspaceId === workspaceId && a.id === id);
+    return found ? clone(found) : null;
+  }
+
+  public async deleteGeneratedApp(workspaceId: string, id: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.generatedApps.length;
+    this.state.generatedApps = this.state.generatedApps.filter(
+      (a) => !(a.workspaceId === workspaceId && a.id === id)
+    );
+    const removed = this.state.generatedApps.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async createBillingOrder(order: BillingOrderRecord): Promise<BillingOrderRecord> {
+    await this.ensureLoaded();
+    const record = clone(order);
+    this.state.billingOrders.push(record);
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async findBillingOrderByCode(
+    workspaceId: string,
+    orderCode: string
+  ): Promise<BillingOrderRecord | null> {
+    await this.ensureLoaded();
+    const found = this.state.billingOrders.find(
+      (o) => o.workspaceId === workspaceId && o.orderCode === orderCode
+    );
+    return found ? clone(found) : null;
+  }
+
+  public async updateBillingOrder(
+    workspaceId: string,
+    id: string,
+    patch: Partial<BillingOrderRecord>
+  ): Promise<BillingOrderRecord | null> {
+    await this.ensureLoaded();
+    const idx = this.state.billingOrders.findIndex(
+      (o) => o.workspaceId === workspaceId && o.id === id
+    );
+    if (idx === -1) return null;
+    const updated: BillingOrderRecord = {
+      ...this.state.billingOrders[idx]!,
+      ...clone(patch),
+      id: this.state.billingOrders[idx]!.id,
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    this.state.billingOrders[idx] = updated;
+    if (!this.inTx) await this.persist();
+    return clone(updated);
+  }
+
+  public async findCopilotSubscriptionByUser(
+    userId: string
+  ): Promise<CopilotSubscriptionRecord | null> {
+    await this.ensureLoaded();
+    const found = this.state.copilotSubscriptions.find((s) => s.userId === userId);
+    return found ? clone(found) : null;
+  }
+
+  public async upsertCopilotSubscription(
+    sub: CopilotSubscriptionRecord
+  ): Promise<CopilotSubscriptionRecord> {
+    await this.ensureLoaded();
+    const idx = this.state.copilotSubscriptions.findIndex((s) => s.userId === sub.userId);
+    const record = clone(sub);
+    if (idx === -1) {
+      this.state.copilotSubscriptions.push(record);
+    } else {
+      this.state.copilotSubscriptions[idx] = record;
+    }
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async consumeOAuthNonce(nonce: string, expiresAtIso: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const nowMs = Date.now();
+    this.state.oauthConsumedNonces = this.state.oauthConsumedNonces.filter(
+      (n) => new Date(n.expiresAt).getTime() > nowMs
+    );
+    if (this.state.oauthConsumedNonces.some((n) => n.nonce === nonce)) {
+      return false;
+    }
+    this.state.oauthConsumedNonces.push({
+      nonce,
+      expiresAt: expiresAtIso,
+      consumedAt: new Date(nowMs).toISOString(),
+    });
+    if (!this.inTx) await this.persist();
+    return true;
   }
 
 }

@@ -1,24 +1,34 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { processConsultationDialogue } from '@/core/app-builder/consultant-engine';
 import type { AppSpec } from '@/core/app-builder/types';
+import { handleRouteError, requireTenantContext } from '@/lib/auth/tenant';
+import { fail, ok } from '@/lib/http/response';
 
-export async function POST(req: NextRequest) {
+export async function POST(request: NextRequest) {
   try {
-    const body = await req.json();
-    const userText = body.text || '';
-    const existingSpec: AppSpec | null = body.spec || null;
-    const historyCount = Number(body.historyCount || 0);
+    const tenant = await requireTenantContext(request, { minRole: 'EDITOR' });
+    if (!tenant.ok) return tenant.response;
 
-    const result = processConsultationDialogue(userText, existingSpec, historyCount);
+    const body = (await request.json().catch(() => ({}))) as {
+      text?: string;
+      spec?: AppSpec | null;
+      historyCount?: number;
+    };
+    const userText = (body.text || '').trim();
+    if (!userText) {
+      return fail(400, 'MISSING_TEXT', 'Vui lòng nhập nội dung trao đổi.', {
+        workspaceId: tenant.ctx.workspace.id,
+      });
+    }
 
-    return NextResponse.json({
-      ok: true,
-      data: result,
-    });
-  } catch (error) {
-    return NextResponse.json(
-      { ok: false, error: 'Không thể xử lý đối thoại tư vấn: ' + String(error) },
-      { status: 400 }
+    const result = processConsultationDialogue(
+      userText,
+      body.spec ?? null,
+      Number(body.historyCount || 0)
     );
+
+    return ok(result, { workspaceId: tenant.ctx.workspace.id });
+  } catch (error) {
+    return handleRouteError(error);
   }
 }

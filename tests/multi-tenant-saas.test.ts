@@ -14,7 +14,7 @@ import { GET as getUsageHandler } from '@/app/api/v1/billing/usage/route';
 import { GET as listAccountsHandler, POST as connectAccountHandler } from '@/app/api/v1/accounts/route';
 import { GET as oauthStartHandler } from '@/app/api/v1/accounts/oauth/[channel]/start/route';
 import { GET as oauthCallbackGetHandler, POST as oauthCallbackHandler } from '@/app/api/v1/accounts/oauth/[channel]/callback/route';
-import { POST as presignMediaHandler } from '@/app/api/v1/media/presign/route';
+import { POST as uploadMediaHandler } from '@/app/api/v1/media/upload/route';
 import { GET as listPostsHandler, POST as createPostHandler } from '@/app/api/v1/posts/route';
 import { GET as getPostHandler, PATCH as patchPostHandler } from '@/app/api/v1/posts/[id]/route';
 import { POST as optimizePostHandler } from '@/app/api/v1/posts/[id]/optimize/route';
@@ -25,7 +25,8 @@ import { POST as cancelJobHandler } from '@/app/api/v1/jobs/[id]/cancel/route';
 import { POST as retryJobHandler } from '@/app/api/v1/jobs/[id]/retry/route';
 import { GET as getJobLogsHandler } from '@/app/api/v1/jobs/[id]/logs/route';
 import { POST as cronPublishHandler } from '@/app/api/v1/cron/publish/route';
-import { resetRuntimeForTests } from '@/lib/services/app-runtime';
+import { createSignedPlanCode } from '@/lib/billing/license-verify';
+import { appRuntime, resetRuntimeForTests } from '@/lib/services/app-runtime';
 
 function makeRequest(
   url: string,
@@ -211,8 +212,8 @@ describe('Omni-Post Studio Multi-Tenant SaaS API v1', () => {
     );
     expect(crossPatchWs.status).toBe(403);
 
-    // Upgrade Workspace A to PRO and invite User B as VIEWER -> VIEWER can read, cannot create post
-    await upgradePlanHandler(
+    // Unpaid upgrade MUST be rejected with 402
+    const unpaidUpgrade = await upgradePlanHandler(
       makeRequest('http://localhost:4410/api/v1/billing/plans', {
         method: 'POST',
         token: tokenA,
@@ -220,6 +221,20 @@ describe('Omni-Post Studio Multi-Tenant SaaS API v1', () => {
         body: { planTier: 'PRO' },
       })
     );
+    expect(unpaidUpgrade.status).toBe(402);
+
+    // Upgrade Workspace A to PRO with valid server-signed activationCode -> invite User B as VIEWER
+    process.env.PRO_LICENSE_SECRET = 'test-license-secret-2026';
+    const proCodeA = createSignedPlanCode('PRO', 'TENANT', process.env.PRO_LICENSE_SECRET);
+    const paidUpgradeA = await upgradePlanHandler(
+      makeRequest('http://localhost:4410/api/v1/billing/plans', {
+        method: 'POST',
+        token: tokenA,
+        workspaceId: wsA,
+        body: { planTier: 'PRO', activationCode: proCodeA },
+      })
+    );
+    expect(paidUpgradeA.status).toBe(200);
 
     const inviteRes = await inviteMemberHandler(
       makeRequest(`http://localhost:4410/api/v1/workspaces/${wsA}/members`, {
@@ -288,13 +303,15 @@ describe('Omni-Post Studio Multi-Tenant SaaS API v1', () => {
     expect(secondWsBlocked.status).toBe(403);
     expect((await secondWsBlocked.json()).error.code).toBe('PLAN_LIMIT_EXCEEDED');
 
-    // Upgrade to PRO -> allows creating 2nd workspace & switching
+    // Upgrade to PRO with valid server-signed activationCode -> allows creating 2nd workspace & switching
+    process.env.PRO_LICENSE_SECRET = 'test-license-secret-2026';
+    const proCodeB = createSignedPlanCode('PRO', 'AGENCY', process.env.PRO_LICENSE_SECRET);
     const upgradeRes = await upgradePlanHandler(
       makeRequest('http://localhost:4410/api/v1/billing/plans', {
         method: 'POST',
         token,
         workspaceId: ws1,
-        body: { planTier: 'PRO' },
+        body: { planTier: 'PRO', activationCode: proCodeB },
       })
     );
     expect(upgradeRes.status).toBe(200);
@@ -397,24 +414,24 @@ describe('Omni-Post Studio Multi-Tenant SaaS API v1', () => {
     );
     expect(ytRes.status).toBe(201);
 
-    // Media presign
-    const mediaRes = await presignMediaHandler(
-      makeRequest('http://localhost:4410/api/v1/media/presign', {
+    // Media processing plan & real upload validation
+    const mediaPlan = appRuntime.buildMediaProcessingPlan({
+      fileName: 'reel-product.mp4',
+      contentType: 'video/mp4',
+      sizeBytes: 1024 * 1024,
+      cropMode: 'smart_focus',
+    });
+    expect(mediaPlan.safeZoneSpec.safeWidth).toBe(860);
+    expect(mediaPlan.safeZoneSpec.safeHeight).toBe(1180);
+
+    const uploadMissingBlobOrFile = await uploadMediaHandler(
+      makeRequest('http://localhost:4410/api/v1/media/upload', {
         method: 'POST',
         token,
         workspaceId: wsId,
-        body: {
-          fileName: 'reel-product.mp4',
-          contentType: 'video/mp4',
-          sizeBytes: 1024 * 1024,
-          cropMode: 'smart_focus',
-        },
       })
     );
-    expect(mediaRes.status).toBe(201);
-    const mediaJson = await mediaRes.json();
-    expect(mediaJson.data.safeZoneSpec.safeWidth).toBe(860);
-    expect(mediaJson.data.safeZoneSpec.safeHeight).toBe(1180);
+    expect([400, 503]).toContain(uploadMissingBlobOrFile.status);
 
     // Create post with banned term ("100%") and long text for Threads split
     const longContent = `${'Sản phẩm chính hãng hỗ trợ cải thiện trải nghiệm hàng ngày 100% tự nhiên. '.repeat(12)}`;

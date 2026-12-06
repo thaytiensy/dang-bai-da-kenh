@@ -1,7 +1,8 @@
-import crypto from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { handleRouteError, requireTenantContext } from '@/lib/auth/tenant';
+import { verifyCopilotActivationCodeServer } from '@/lib/billing/license-verify';
 import { fail, ok } from '@/lib/http/response';
+import { appRuntime } from '@/lib/services/app-runtime';
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,6 +18,28 @@ export async function POST(request: NextRequest) {
 
     if (body.mode === 'qr_check') {
       const orderCode = (body.orderCode || '').trim();
+      if (orderCode) {
+        const order = await appRuntime.findBillingOrderByCode(tenant.ctx.workspace.id, orderCode);
+        if (order && order.status === 'PAID') {
+          const saved = await appRuntime.activateCopilotPro({
+            userId: tenant.ctx.user.id,
+            workspaceId: tenant.ctx.workspace.id,
+            billingCycle: order.billingCycle,
+            activationMethod: 'qr_instant',
+            orderCode: order.orderCode,
+          });
+          return ok(
+            {
+              activated: true,
+              subscription: saved,
+              billingCycle: saved.billingCycle,
+              orderCode: saved.orderCode,
+              message: 'Đã xác nhận thanh toán đơn Pro và lưu vào cơ sở dữ liệu.',
+            },
+            { workspaceId: tenant.ctx.workspace.id }
+          );
+        }
+      }
       return fail(
         402,
         'PAYMENT_NOT_CONFIRMED',
@@ -32,35 +55,8 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const configuredCodes = (process.env.PRO_ACTIVATION_CODES || '')
-      .split(',')
-      .map((s) => s.trim().toUpperCase())
-      .filter(Boolean);
-
-    const serverSecret = process.env.PRO_LICENSE_SECRET?.trim();
-    let matched = false;
-    let billingCycle: 'monthly' | 'yearly' = 'monthly';
-
-    if (configuredCodes.length > 0 && configuredCodes.includes(code)) {
-      matched = true;
-      billingCycle = code.includes('-YR') || code.includes('YEAR') ? 'yearly' : 'monthly';
-    } else if (serverSecret) {
-      const parts = code.split('-');
-      if (parts.length === 3 && parts[0] === 'PRO') {
-        const expected = crypto
-          .createHmac('sha256', serverSecret)
-          .update(`PRO-${parts[1]}`)
-          .digest('hex')
-          .slice(0, 4)
-          .toUpperCase();
-        if (expected === parts[2]) {
-          matched = true;
-          billingCycle = parts[1]!.endsWith('Y') ? 'yearly' : 'monthly';
-        }
-      }
-    }
-
-    if (!matched) {
+    const verified = verifyCopilotActivationCodeServer(code);
+    if (!verified.ok) {
       return fail(
         403,
         'INVALID_ACTIVATION_CODE',
@@ -69,12 +65,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const saved = await appRuntime.activateCopilotPro({
+      userId: tenant.ctx.user.id,
+      workspaceId: tenant.ctx.workspace.id,
+      billingCycle: verified.billingCycle,
+      activationMethod: 'activation_code',
+      orderCode: verified.code,
+    });
+
     return ok(
       {
         activated: true,
-        billingCycle,
-        orderCode: code,
-        message: 'Đã xác thực mã kích hoạt Pro từ máy chủ thành công.',
+        subscription: saved,
+        billingCycle: saved.billingCycle,
+        orderCode: saved.orderCode,
+        message: 'Đã xác thực và lưu gói Trợ lý AI Pro xuống cơ sở dữ liệu thành công.',
       },
       { workspaceId: tenant.ctx.workspace.id }
     );

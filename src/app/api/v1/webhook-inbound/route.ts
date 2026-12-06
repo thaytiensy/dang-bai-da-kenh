@@ -120,8 +120,21 @@ export async function POST(request: NextRequest) {
     const action = body.action || 'draft';
     const source = body.source || 'Inbound Webhook API';
 
+    if (action === 'schedule' && !body.scheduledAt) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Thiếu trường scheduledAt khi chọn action="schedule".',
+          },
+        },
+        { status: 400 }
+      );
+    }
+
     // Tạo bài viết và sinh biến thể đa kênh tự động
-    const post = await appRuntime.createPost(workspaceId, userId, {
+    let post = await appRuntime.createPost(workspaceId, userId, {
       title,
       sourceContent: rawContent,
       sourceUrl: body.sourceUrl ?? null,
@@ -131,16 +144,28 @@ export async function POST(request: NextRequest) {
       channels: body.channels,
     });
 
-    // Nếu yêu cầu hẹn giờ đăng luôn
+    let jobsCount = 0;
+    const targetChannels: ChannelId[] =
+      body.channels && body.channels.length > 0
+        ? body.channels
+        : (Object.keys(post.variants) as ChannelId[]);
+
+    // Xử lý hành động schedule hoặc publish_now
     if (action === 'schedule' && body.scheduledAt) {
-      const targetChannels: ChannelId[] =
-        body.channels && body.channels.length > 0
-          ? body.channels
-          : (Object.keys(post.variants) as ChannelId[]);
-      await appRuntime.schedulePost(workspaceId, post.id, userId, {
+      const scheduled = await appRuntime.schedulePost(workspaceId, post.id, userId, {
         channels: targetChannels,
         scheduledAt: body.scheduledAt,
       });
+      post = scheduled.post;
+      jobsCount = scheduled.jobs.length;
+    } else if (action === 'publish_now') {
+      const scheduled = await appRuntime.schedulePost(workspaceId, post.id, userId, {
+        channels: targetChannels,
+        publishNow: true,
+      });
+      await appRuntime.runDueCronJobs(undefined, workspaceId);
+      post = await appRuntime.getPost(workspaceId, post.id);
+      jobsCount = scheduled.jobs.length;
     }
 
     return NextResponse.json(
@@ -151,12 +176,18 @@ export async function POST(request: NextRequest) {
           title: post.title,
           status: post.status,
           action,
+          jobsCount,
           source,
           workspaceId,
           variantsGenerated: Object.keys(post.variants || {}).length,
           availableChannels: Object.keys(post.variants || {}),
           createdAt: post.createdAt,
-          message: 'Đã tiếp nhận nội dung và tự động sinh 6 biến thể đa kênh thành công!',
+          message:
+            action === 'publish_now'
+              ? 'Đã tiếp nhận và xuất bản đa kênh tức thì thành công!'
+              : action === 'schedule'
+                ? 'Đã tiếp nhận và lên lịch phát sóng đa kênh thành công!'
+                : 'Đã tiếp nhận nội dung và tự động sinh biến thể đa kênh thành công!',
         },
       },
       { status: 201 }

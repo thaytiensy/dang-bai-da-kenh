@@ -2,22 +2,43 @@
 
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   Check,
   CreditCard,
   Crown,
+  KeyRound,
+  Loader2,
   MailPlus,
   Shield,
   Trash2,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import type { PlanTier, Workspace, WorkspaceRole } from '@/types/saas';
 import { PLAN_SPECS } from '@/lib/constants/saas-specs';
 import { PLAN_LABELS, ROLE_LABELS } from '@/utils/labels';
 
+export interface PlanChangeOptions {
+  action?: 'create_order' | 'verify_order' | 'activate' | 'downgrade';
+  billingCycle?: 'monthly' | 'yearly';
+  orderCode?: string;
+  activationCode?: string;
+}
+
+export interface PlanChangeResult {
+  ok: boolean;
+  message?: string;
+  order?: {
+    orderCode: string;
+    amountVnd: number;
+    status: string;
+  };
+}
+
 interface TeamBillingViewProps {
   workspace: Workspace;
-  onChangePlan: (tier: PlanTier) => void;
+  onChangePlan: (tier: PlanTier, options?: PlanChangeOptions) => Promise<PlanChangeResult> | void;
   onInviteMember: (email: string, role: WorkspaceRole) => void;
   onChangeMemberRole: (memberId: string, role: WorkspaceRole) => void;
   onRemoveMember: (memberId: string) => void;
@@ -41,6 +62,93 @@ export const TeamBillingView: React.FC<TeamBillingViewProps> = ({
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<WorkspaceRole>('EDITOR');
   const [inviteError, setInviteError] = useState<string | null>(null);
+  const [checkoutTier, setCheckoutTier] = useState<PlanTier | null>(null);
+  const [checkoutOrder, setCheckoutOrder] = useState<{
+    orderCode: string;
+    amountVnd: number;
+  } | null>(null);
+  const [activationCode, setActivationCode] = useState('');
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutFeedback, setCheckoutFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
+
+  const handleSelectPlan = async (tier: PlanTier) => {
+    if (tier === 'FREE') {
+      await onChangePlan('FREE', { action: 'downgrade' });
+      return;
+    }
+    setCheckoutTier(tier);
+    setCheckoutOrder(null);
+    setActivationCode('');
+    setCheckoutFeedback(null);
+    setCheckoutBusy(true);
+    try {
+      const res = await onChangePlan(tier, {
+        action: 'create_order',
+        billingCycle,
+      });
+      if (res && res.order) {
+        setCheckoutOrder({
+          orderCode: res.order.orderCode,
+          amountVnd: res.order.amountVnd,
+        });
+      } else if (res && !res.ok && res.message) {
+        setCheckoutFeedback({ ok: false, text: res.message });
+      }
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
+
+  const handleVerifyPaidOrder = async () => {
+    if (!checkoutTier || !checkoutOrder) return;
+    setCheckoutBusy(true);
+    setCheckoutFeedback(null);
+    try {
+      const res = await onChangePlan(checkoutTier, {
+        action: 'verify_order',
+        orderCode: checkoutOrder.orderCode,
+      });
+      if (res?.ok) {
+        setCheckoutTier(null);
+      } else {
+        setCheckoutFeedback({
+          ok: false,
+          text:
+            res?.message ||
+            `Đơn ${checkoutOrder.orderCode} chưa có xác nhận thanh toán từ máy chủ.`,
+        });
+      }
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
+
+  const handleActivatePaidPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkoutTier || !activationCode.trim()) return;
+    setCheckoutBusy(true);
+    setCheckoutFeedback(null);
+    try {
+      const res = await onChangePlan(checkoutTier, {
+        action: 'activate',
+        billingCycle,
+        orderCode: checkoutOrder?.orderCode,
+        activationCode: activationCode.trim(),
+      });
+      if (res?.ok) {
+        setCheckoutTier(null);
+      } else {
+        setCheckoutFeedback({
+          ok: false,
+          text: res?.message || 'Mã kích hoạt gói cước không hợp lệ.',
+        });
+      }
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
 
   const currentPlan = PLAN_SPECS[workspace.plan];
   const isOwnerOrAdmin =
@@ -312,7 +420,7 @@ export const TeamBillingView: React.FC<TeamBillingViewProps> = ({
                   <button
                     type="button"
                     disabled={isCurrent || !isOwnerOrAdmin}
-                    onClick={() => onChangePlan(tier)}
+                    onClick={() => void handleSelectPlan(tier)}
                     className={`w-full rounded-xl py-2.5 text-xs font-bold transition cursor-pointer ${
                       isCurrent
                         ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
@@ -329,6 +437,111 @@ export const TeamBillingView: React.FC<TeamBillingViewProps> = ({
           })}
         </div>
       </section>
+
+      {checkoutTier && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Thanh toán & kích hoạt gói cước"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h4 className="text-sm font-bold">
+                  Thanh toán nâng cấp gói {PLAN_LABELS[checkoutTier]}
+                </h4>
+                <p className="text-[11px] text-slate-300">
+                  Cửa hàng: {workspace.name} ·{' '}
+                  {billingCycle === 'yearly' ? 'Chu kỳ năm' : 'Chu kỳ tháng'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutTier(null)}
+                aria-label="Đóng hộp thoại thanh toán"
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {checkoutOrder ? (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Mã đơn hàng (đã lưu DB):</span>
+                    <strong className="font-mono text-indigo-700">{checkoutOrder.orderCode}</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Số tiền thanh toán:</span>
+                    <strong className="text-slate-900">
+                      {formatPriceVnd(checkoutOrder.amountVnd)}
+                    </strong>
+                  </div>
+                  <p className="text-[11px] text-slate-500 pt-1">
+                    Chuyển khoản kèm nội dung <strong>{checkoutOrder.orderCode}</strong> hoặc liên hệ Zalo <strong>0353 205 414</strong> để nhận mã kích hoạt sau khi đối soát.
+                  </p>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Đang tạo đơn thanh toán trên máy chủ...
+                </div>
+              )}
+
+              {checkoutOrder && (
+                <button
+                  type="button"
+                  disabled={checkoutBusy}
+                  onClick={() => void handleVerifyPaidOrder()}
+                  className="w-full py-2.5 px-4 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Kiểm tra xác nhận thanh toán từ máy chủ
+                </button>
+              )}
+
+              <form onSubmit={(e) => void handleActivatePaidPlan(e)} className="space-y-2.5 pt-2 border-t border-slate-100">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Hoặc nhập mã kích hoạt gói đã cấp:
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={activationCode}
+                      onChange={(e) => setActivationCode(e.target.value)}
+                      placeholder="VD: PLAN-PRO-XXXX-XXXX"
+                      className="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={checkoutBusy || !activationCode.trim()}
+                    className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    Kích hoạt
+                  </button>
+                </div>
+              </form>
+
+              {checkoutFeedback && (
+                <div
+                  className={`rounded-xl p-3 text-xs flex items-start gap-2 border ${
+                    checkoutFeedback.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{checkoutFeedback.text}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -154,25 +154,69 @@ export class InstagramAdapter implements ChannelAdapter {
     const { accessToken } = await this.ensureFreshToken(account, ctx.vault);
     const igBase = `https://graph.facebook.com/v27.0/${account.externalAccountId}`;
 
-    const firstItem = preparedMedia[0]!;
-    const containerRes = await http.request({
-      url: `${igBase}/media`,
-      method: 'POST',
-      headers: { Authorization: `Bearer ${accessToken}` },
-      body:
-        firstItem.type === 'video'
-          ? { media_type: 'REELS', video_url: firstItem.url, caption: payload.caption }
-          : {
-              image_url: firstItem.url,
-              caption: payload.caption,
-              ...(firstItem.altText ? { alt_text: firstItem.altText } : {}),
-            },
-    });
-    if (containerRes.status >= 400) {
-      return this.mapHttpFailure(containerRes.status, containerRes.headers, containerRes.data);
+    let creationId = '';
+    const carouselItemIds: string[] = [];
+
+    if (preparedMedia.length > 1) {
+      for (const item of preparedMedia) {
+        const childRes = await http.request({
+          url: `${igBase}/media`,
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body:
+            item.type === 'video'
+              ? {
+                  media_type: 'VIDEO',
+                  video_url: item.url,
+                  is_carousel_item: true,
+                }
+              : {
+                  image_url: item.url,
+                  is_carousel_item: true,
+                  ...(item.altText ? { alt_text: item.altText } : {}),
+                },
+        });
+        if (childRes.status >= 400) {
+          return this.mapHttpFailure(childRes.status, childRes.headers, childRes.data);
+        }
+        carouselItemIds.push(String(childRes.data.id ?? ''));
+      }
+
+      const carouselRes = await http.request({
+        url: `${igBase}/media`,
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: {
+          media_type: 'CAROUSEL',
+          children: carouselItemIds.join(','),
+          caption: payload.caption,
+        },
+      });
+      if (carouselRes.status >= 400) {
+        return this.mapHttpFailure(carouselRes.status, carouselRes.headers, carouselRes.data);
+      }
+      creationId = String(carouselRes.data.id ?? '');
+    } else {
+      const firstItem = preparedMedia[0]!;
+      const containerRes = await http.request({
+        url: `${igBase}/media`,
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body:
+          firstItem.type === 'video'
+            ? { media_type: 'REELS', video_url: firstItem.url, caption: payload.caption }
+            : {
+                image_url: firstItem.url,
+                caption: payload.caption,
+                ...(firstItem.altText ? { alt_text: firstItem.altText } : {}),
+              },
+      });
+      if (containerRes.status >= 400) {
+        return this.mapHttpFailure(containerRes.status, containerRes.headers, containerRes.data);
+      }
+      creationId = String(containerRes.data.id ?? '');
     }
 
-    const creationId = String(containerRes.data.id ?? '');
     const publishRes = await http.request({
       url: `${igBase}/media_publish`,
       method: 'POST',
@@ -203,6 +247,7 @@ export class InstagramAdapter implements ChannelAdapter {
       metadata: {
         autoConvertedToJpeg: needsJpegAutoConvert,
         creationId,
+        ...(carouselItemIds.length > 0 ? { isCarousel: true, carouselItemIds } : {}),
       },
     };
   }

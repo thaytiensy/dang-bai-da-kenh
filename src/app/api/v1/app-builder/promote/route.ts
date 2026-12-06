@@ -1,31 +1,28 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { buildCampaignFromGeneratedApp } from '@/core/app-builder/campaign-linker';
 import type { GeneratedApp } from '@/core/app-builder/types';
+import { handleRouteError, requireTenantContext } from '@/lib/auth/tenant';
+import { fail, ok } from '@/lib/http/response';
 import type { Workspace } from '@/types/saas';
 
-export async function POST(req: NextRequest) {
+export async function POST(request: NextRequest) {
   try {
-    const body = await req.json();
-    const app: GeneratedApp = body.app;
-    const workspace: Workspace = body.workspace;
+    const tenant = await requireTenantContext(request, { minRole: 'EDITOR' });
+    if (!tenant.ok) return tenant.response;
 
-    if (!app || !workspace) {
-      return NextResponse.json(
-        { ok: false, error: 'Thiếu thông tin app hoặc workspace.' },
-        { status: 400 }
-      );
+    const body = (await request.json().catch(() => ({}))) as {
+      app?: GeneratedApp;
+      workspace?: Workspace;
+    };
+    if (!body.app || !body.workspace) {
+      return fail(400, 'MISSING_PAYLOAD', 'Thiếu thông tin app hoặc workspace.', {
+        workspaceId: tenant.ctx.workspace.id,
+      });
     }
 
-    const campaign = buildCampaignFromGeneratedApp(app, workspace);
-
-    return NextResponse.json({
-      ok: true,
-      data: campaign,
-    });
+    const campaign = buildCampaignFromGeneratedApp(body.app, body.workspace);
+    return ok(campaign, { workspaceId: tenant.ctx.workspace.id });
   } catch (error) {
-    return NextResponse.json(
-      { ok: false, error: 'Không thể tạo chiến dịch quảng bá: ' + String(error) },
-      { status: 400 }
-    );
+    return handleRouteError(error);
   }
 }

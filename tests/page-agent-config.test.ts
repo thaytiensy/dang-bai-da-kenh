@@ -3,7 +3,6 @@ import {
   activateProSubscription,
   buildPageAgentSystemInstructions,
   buildProQuickPayPayload,
-  createChecksummedProCode,
   defaultCopilotSubscription,
   evaluateCopilotExecutionAccess,
   FREE_TRIAL_MAX_RUNS,
@@ -14,8 +13,11 @@ import {
   recordFreeRunUsage,
   transformGeminiRequestBody,
   verifyGeminiApiKey,
-  verifyProActivationCode,
 } from '../src/lib/page-agent/gemini-config';
+import {
+  createSignedCopilotCode,
+  verifyCopilotActivationCodeServer,
+} from '../src/lib/billing/license-verify';
 
 describe('Cấu hình Page Agent, SaaS Freemium/Pro & Google Gemini Affiliate', () => {
   it('chuẩn hóa endpoint OpenAI-compatible của Google Gemini chính xác', () => {
@@ -90,13 +92,17 @@ describe('Cấu hình Page Agent, SaaS Freemium/Pro & Google Gemini Affiliate', 
     expect(proCheck.maxSteps).toBeGreaterThanOrEqual(24);
   });
 
-  it('xác thực mã kích hoạt Pro hợp lệ và từ chối mã giả mạo', () => {
-    const validCode = createChecksummedProCode('TEAM1');
-    const validResult = verifyProActivationCode(validCode);
+  it('xác thực mã kích hoạt Pro hợp lệ ở phía máy chủ và từ chối mã giả mạo', () => {
+    const prevSecret = process.env.PRO_LICENSE_SECRET;
+    process.env.PRO_LICENSE_SECRET = 'server-only-copilot-secret';
+    const validCode = createSignedCopilotCode('TEAM1', process.env.PRO_LICENSE_SECRET);
+    const validResult = verifyCopilotActivationCodeServer(validCode);
     expect(validResult.ok).toBe(true);
 
-    const invalidResult = verifyProActivationCode('PRO-TEAM1-0000');
+    const invalidResult = verifyCopilotActivationCodeServer('PRO-TEAM1-0000');
     expect(invalidResult.ok).toBe(false);
+    if (prevSecret !== undefined) process.env.PRO_LICENSE_SECRET = prevSecret;
+    else delete process.env.PRO_LICENSE_SECRET;
   });
 
   it('tạo payload QR thanh toán VietQR khi đủ biến môi trường và fallback Zalo QR an toàn', () => {

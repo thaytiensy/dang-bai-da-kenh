@@ -47,7 +47,11 @@ import type {
   WorldActionCommand,
 } from '@/components/three/worldConfig';
 import { LogsDrawer } from '@/components/ui/logs/LogsDrawer';
-import { TeamBillingView } from '@/components/ui/billing/TeamBillingView';
+import {
+  TeamBillingView,
+  type PlanChangeOptions,
+  type PlanChangeResult,
+} from '@/components/ui/billing/TeamBillingView';
 
 const ALL_CHANNELS: UiChannelId[] = [
   'facebook',
@@ -834,8 +838,13 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
     );
   };
 
-  const handleChangePlan = async (planTier: PlanTier) => {
-    if (!activeWorkspaceApi) return;
+  const handleChangePlan = async (
+    planTier: PlanTier,
+    options?: PlanChangeOptions
+  ): Promise<PlanChangeResult> => {
+    if (!activeWorkspaceApi) {
+      return { ok: false, message: 'Chưa chọn cửa hàng.' };
+    }
     try {
       const res = await fetch('/api/v1/billing/plans', {
         method: 'POST',
@@ -844,12 +853,26 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
           'x-workspace-id': activeWorkspaceApi.id,
         },
         credentials: 'include',
-        body: JSON.stringify({ planTier }),
+        body: JSON.stringify({
+          planTier,
+          action: options?.action,
+          billingCycle: options?.billingCycle,
+          orderCode: options?.orderCode,
+          activationCode: options?.activationCode,
+        }),
       });
       const json = await res.json();
       if (!res.ok || !json?.ok) {
-        showToast(json?.error?.message || 'Không thể nâng cấp gói cước.', 'error');
-        return;
+        const errMsg = json?.error?.message || 'Không thể nâng cấp gói cước.';
+        showToast(errMsg, 'error');
+        return { ok: false, message: errMsg };
+      }
+      if (json.data?.paymentRequired && json.data?.order) {
+        return {
+          ok: true,
+          message: json.data.message,
+          order: json.data.order,
+        };
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
       emitSceneEvent('upgrade_plan', `Chuyển gói ${PLAN_LABELS[planTier]}`);
@@ -857,8 +880,11 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         `Đã chuyển cửa hàng "${activeWorkspaceApi.name}" sang gói ${PLAN_LABELS[planTier]}.`,
         'success'
       );
+      return { ok: true };
     } catch {
-      showToast('Lỗi khi cập nhật gói cước.', 'error');
+      const errMsg = 'Lỗi khi cập nhật gói cước.';
+      showToast(errMsg, 'error');
+      return { ok: false, message: errMsg };
     }
   };
 
@@ -1242,7 +1268,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
     }
   };
 
-  const handlePresignMedia = async (
+  const handleUploadMedia = async (
     file: File,
     cropMode: NonNullable<StudioDraftPayload['media']>['cropMode']
   ): Promise<{ assetId: string; publicUrl: string } | null> => {
@@ -1274,6 +1300,55 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
       const msg = error instanceof Error ? error.message : 'Lỗi kết nối khi tải tệp phương tiện.';
       showToast(msg, 'error');
       return null;
+    }
+  };
+
+  const handleAttachMediaToPost = async (
+    payload: StudioDraftPayload,
+    uploadedMedia: NonNullable<StudioDraftPayload['media']>
+  ): Promise<string | null> => {
+    if (!activeWorkspaceApi) return null;
+    const wsId = activeWorkspaceApi.id;
+    const safeUrl = /^https?:\/\//i.test(uploadedMedia.url) ? uploadedMedia.url : null;
+    if (!safeUrl) return payload.postId;
+
+    try {
+      const isExistingServerPost = Boolean(
+        payload.postId &&
+          payload.postId !== '#' &&
+          !payload.postId.startsWith('mock') &&
+          posts.some((p) => p.id === payload.postId)
+      );
+
+      if (!isExistingServerPost) {
+        const created = await ensurePostPersisted({
+          ...payload,
+          title: payload.title.trim() || uploadedMedia.name || 'Bài đăng đa kênh mới',
+          sourceContent:
+            payload.sourceContent.trim() || 'Nội dung đang soạn thảo kèm tệp phương tiện.',
+          media: uploadedMedia,
+        });
+        return created.id;
+      }
+
+      const patchRes = await fetch(`/api/v1/posts/${payload.postId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-workspace-id': wsId },
+        credentials: 'include',
+        body: JSON.stringify({
+          mediaAssetIds: [uploadedMedia.id],
+          mediaUrls: [safeUrl],
+        }),
+      });
+      const patchJson = await patchRes.json();
+      if (patchRes.ok && patchJson?.ok && patchJson.data?.post) {
+        const updatedPost = patchJson.data.post as MasterPost;
+        setPosts((prev) => [updatedPost, ...prev.filter((p) => p.id !== updatedPost.id)]);
+        return updatedPost.id;
+      }
+      return payload.postId;
+    } catch {
+      return payload.postId;
     }
   };
 
@@ -1434,7 +1509,8 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
             onSelectPost={(postId) => setSelectedPostId(postId)}
             onDeletePost={(postId) => void handleDeletePost(postId)}
             onOptimizeWithAi={handleOptimizeWithAi}
-            onPresignMedia={handlePresignMedia}
+            onUploadMedia={handleUploadMedia}
+            onAttachMediaToPost={handleAttachMediaToPost}
             onSchedulePost={handleSchedulePost}
             onPublishNow={handlePublishNow}
             onFetchQuickPack={handleFetchQuickPack}
@@ -1484,7 +1560,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         {section === 'billing' && (
           <TeamBillingView
             workspace={activeWorkspace}
-            onChangePlan={(tier) => void handleChangePlan(tier)}
+            onChangePlan={handleChangePlan}
             onInviteMember={(email, role) => void handleInviteMember(email, role)}
             onChangeMemberRole={(memberId, role) => void handleChangeMemberRole(memberId, role)}
             onRemoveMember={(memberId) => void handleRemoveMember(memberId)}
