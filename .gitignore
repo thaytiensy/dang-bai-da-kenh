@@ -36,3 +36,4 @@ Thumbs.db
 
 # secrets and saved login sessions (no-fake-code)
 .auth/
+.env*
