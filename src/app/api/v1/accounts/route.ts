@@ -27,6 +27,15 @@ export async function POST(request: NextRequest) {
       return fromZodError(parsed.error, { workspaceId: tenant.ctx.workspace.id });
     }
 
+    if (parsed.data.authMode === 'live') {
+      return fail(
+        400,
+        'OAUTH_REQUIRED',
+        'Kết nối chế độ Thực tế (live) phải đi qua luồng OAuth tại /api/v1/accounts/oauth/[channel]/start?mode=live.',
+        { workspaceId: tenant.ctx.workspace.id }
+      );
+    }
+
     const account = await appRuntime.connectAccount(tenant.ctx.workspace.id, parsed.data);
     return ok({ account }, { status: 201, workspaceId: tenant.ctx.workspace.id });
   } catch (error) {

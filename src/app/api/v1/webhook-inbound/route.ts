@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { appRuntime } from '@/lib/services/app-runtime';
 import { ChannelId, ToneId, PolicyMode } from '@/types/omni';
@@ -31,23 +32,60 @@ export async function POST(request: NextRequest) {
 
     const body: InboundWebhookBody = await request.json().catch(() => ({}));
 
-    const apiKey = headerKey || queryKey || body.apiKey;
+    const apiKey = (headerKey || queryKey || body.apiKey || '').trim();
 
-    // Lấy Workspace ID
-    let workspaceId =
+    // Lấy Workspace ID bắt buộc
+    const workspaceId = (
       request.headers.get('x-workspace-id') ||
       searchParams.get('workspace_id') ||
-      body.workspaceId;
+      body.workspaceId ||
+      ''
+    ).trim();
 
-    // Nếu chưa chỉ định workspaceId, tự động tìm workspace demo hoặc workspace mặc định
-    let userId = 'user_inbound_webhook';
     if (!workspaceId) {
-      const demo = await appRuntime.createOrGetDemoSession();
-      workspaceId = demo.workspace.id;
-      userId = demo.user.id;
-    } else {
-      const demo = await appRuntime.createOrGetDemoSession();
-      userId = demo.user.id;
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: 'MISSING_WORKSPACE_ID',
+            message: 'Thiếu workspace_id trong URL, header x-workspace-id hoặc body.',
+          },
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!apiKey) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Thiếu khóa xác thực X-API-Key.',
+          },
+        },
+        { status: 401 }
+      );
+    }
+
+    const { apiKey: expectedKey, ownerId: userId } =
+      await appRuntime.ensureWorkspaceInboundApiKey(workspaceId);
+    const providedBuf = Buffer.from(apiKey, 'utf8');
+    const expectedBuf = Buffer.from(expectedKey, 'utf8');
+    if (
+      providedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Khóa X-API-Key không hợp lệ.',
+          },
+        },
+        { status: 401 }
+      );
     }
 
     // Nội dung bài viết bắt buộc phải có
@@ -95,19 +133,14 @@ export async function POST(request: NextRequest) {
 
     // Nếu yêu cầu hẹn giờ đăng luôn
     if (action === 'schedule' && body.scheduledAt) {
-      try {
-        const targetChannels: ChannelId[] =
-          body.channels && body.channels.length > 0
-            ? body.channels
-            : (Object.keys(post.variants) as ChannelId[]);
-        await appRuntime.schedulePost(workspaceId, userId, post.id, {
-          channels: targetChannels,
-          scheduledAt: body.scheduledAt,
-        });
-      } catch (scheduleErr) {
-        // Vẫn lưu draft thành công nếu lịch không hợp lệ
-        console.warn('Lỗi khi hẹn giờ tự động từ Inbound Webhook:', scheduleErr);
-      }
+      const targetChannels: ChannelId[] =
+        body.channels && body.channels.length > 0
+          ? body.channels
+          : (Object.keys(post.variants) as ChannelId[]);
+      await appRuntime.schedulePost(workspaceId, post.id, userId, {
+        channels: targetChannels,
+        scheduledAt: body.scheduledAt,
+      });
     }
 
     return NextResponse.json(

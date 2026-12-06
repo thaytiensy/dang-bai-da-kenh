@@ -721,6 +721,24 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
     if (!activeWorkspaceApi) return;
     const meta = CHANNEL_META[channel];
     try {
+      if (mode === 'LIVE') {
+        const res = await fetch(`/api/v1/accounts/oauth/${channel}/start?mode=live`, {
+          method: 'GET',
+          headers: { 'x-workspace-id': activeWorkspaceApi.id },
+          credentials: 'include',
+        });
+        const json = await res.json();
+        if (!res.ok || !json?.ok || !json?.data?.authorizationUrl) {
+          showToast(
+            json?.error?.message || `Kênh ${meta.shortLabel} chưa cấu hình OAuth Thực tế.`,
+            'error'
+          );
+          return;
+        }
+        window.location.href = String(json.data.authorizationUrl);
+        return;
+      }
+
       const res = await fetch('/api/v1/accounts', {
         method: 'POST',
         headers: {
@@ -730,8 +748,8 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         credentials: 'include',
         body: JSON.stringify({
           channel,
-          authMode: mode.toLowerCase(),
-          accountName: `${activeWorkspaceApi.brandName} · ${meta.shortLabel} (${mode === 'SANDBOX' ? 'Thử nghiệm' : 'Thực tế'})`,
+          authMode: 'sandbox',
+          accountName: `${activeWorkspaceApi.brandName} · ${meta.shortLabel} (Thử nghiệm)`,
           accountHandle: `@${activeWorkspaceApi.slug.slice(0, 16)}_${channel}`,
           replaceExistingChannel: true,
         }),
@@ -743,10 +761,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
       }
       await loadWorkspaceBundle(activeWorkspaceApi.id);
       emitSceneEvent('connect_channel', `Bật kênh ${meta.shortLabel}`, channel);
-      showToast(
-        `Đã kết nối ${meta.label} (${mode === 'SANDBOX' ? 'Chế độ Thử nghiệm' : 'Thực tế'}).`,
-        'success'
-      );
+      showToast(`Đã kết nối ${meta.label} (Chế độ Thử nghiệm).`, 'success');
     } catch {
       showToast(`Lỗi kết nối kênh ${meta.shortLabel}.`, 'error');
     }
@@ -1233,26 +1248,24 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
   ): Promise<{ assetId: string; publicUrl: string } | null> => {
     if (!activeWorkspaceApi) return null;
     try {
-      const res = await fetch('/api/v1/media/presign', {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('cropMode', cropMode === 'manual' ? 'manual_crop' : cropMode);
+
+      const res = await fetch('/api/v1/media/upload', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
           'x-workspace-id': activeWorkspaceApi.id,
         },
         credentials: 'include',
-        body: JSON.stringify({
-          fileName: file.name,
-          contentType: file.type || 'image/jpeg',
-          sizeBytes: Math.max(1, file.size),
-          cropMode: cropMode === 'manual' ? 'manual_crop' : cropMode,
-        }),
+        body: formData,
       });
       const json = await res.json();
       if (!res.ok || !json?.ok) {
-        showToast(json?.error?.message || 'Không thể xử lý tệp phương tiện lên máy chủ.', 'error');
+        showToast(json?.error?.message || 'Không thể tải tệp phương tiện lên Vercel Blob.', 'error');
         return null;
       }
-      emitSceneEvent('media_upload', `Xử lý ảnh ${file.name}`);
+      emitSceneEvent('media_upload', `Tải tệp ${file.name}`);
       return {
         assetId: json.data.assetId as string,
         publicUrl: json.data.publicUrl as string,

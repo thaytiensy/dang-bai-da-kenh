@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -42,39 +42,6 @@ interface ChannelsViewProps {
   onGoToBilling: () => void;
 }
 
-const DEFAULT_SAMPLE_DESTINATIONS: CustomDestination[] = [
-  {
-    id: 'dest_wp_demo',
-    workspaceId: 'ws_demo',
-    name: 'Website Blog Doanh Nghiệp (WordPress)',
-    targetUrl: 'https://demo-brand.vn/wp-json/wp/v2/posts',
-    httpMethod: 'POST',
-    authType: 'basic_auth',
-    authSecret: 'admin:app_pwd_abc123',
-    payloadFormat: 'wordpress_rest',
-    status: 'ACTIVE',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    lastTestedAt: 'Vừa xong',
-    lastStatus: 201,
-  },
-  {
-    id: 'dest_tg_demo',
-    workspaceId: 'ws_demo',
-    name: 'Kênh Telegram Thông Báo & Chăm Sóc Khách',
-    targetUrl: 'https://api.telegram.org/bot7123456789:ABCDefgh/sendMessage',
-    httpMethod: 'POST',
-    authType: 'none',
-    payloadFormat: 'telegram_format',
-    customHeaders: { chat_id: '@thongbaocuahang' },
-    status: 'ACTIVE',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    lastTestedAt: 'Hôm nay',
-    lastStatus: 200,
-  },
-];
-
 export const ChannelsView: React.FC<ChannelsViewProps> = ({
   workspace,
   onOneClickSandboxAll,
@@ -88,8 +55,12 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   const [bulkConnecting, setBulkConnecting] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
-  // Danh sách các website/app tùy biến kết nối ra ngoài
-  const [destinations, setDestinations] = useState<CustomDestination[]>(DEFAULT_SAMPLE_DESTINATIONS);
+  // Danh sách các website/app tùy biến kết nối ra ngoài (tải thật từ API/PostgreSQL)
+  const [destinations, setDestinations] = useState<CustomDestination[]>([]);
+  const [loadingDestinations, setLoadingDestinations] = useState(false);
+  const [destinationsError, setDestinationsError] = useState<string | null>(null);
+  const [savingDestination, setSavingDestination] = useState(false);
+  const [workspaceApiKey, setWorkspaceApiKey] = useState<string>('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [testingDestId, setTestingDestId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ id: string; ok: boolean; message: string } | null>(null);
@@ -121,7 +92,33 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
     ? `${window.location.origin}/api/v1/webhook-inbound?workspace_id=${workspace.id}`
     : `https://dangbaidakenh.vn/api/v1/webhook-inbound?workspace_id=${workspace.id}`;
 
-  const workspaceApiKey = `wk_${workspace.id.replace(/[^a-zA-Z0-9]/g, '')}_${workspace.plan.toLowerCase()}`;
+  const loadDestinations = useCallback(async () => {
+    setLoadingDestinations(true);
+    setDestinationsError(null);
+    try {
+      const res = await fetch('/api/v1/destinations', {
+        headers: { 'x-workspace-id': workspace.id },
+        credentials: 'include',
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        setDestinationsError(json?.error?.message || 'Không thể tải danh sách đích đến Webhook.');
+        return;
+      }
+      setDestinations((json.data.destinations ?? []) as CustomDestination[]);
+      if (typeof json.data.inboundApiKey === 'string') {
+        setWorkspaceApiKey(json.data.inboundApiKey);
+      }
+    } catch {
+      setDestinationsError('Lỗi kết nối khi tải danh sách đích đến Webhook.');
+    } finally {
+      setLoadingDestinations(false);
+    }
+  }, [workspace.id]);
+
+  useEffect(() => {
+    void loadDestinations();
+  }, [loadDestinations]);
 
   const handleRefreshSync = async () => {
     if (!onRefreshSync) return;
@@ -159,62 +156,110 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
     }
   };
 
-  const handleAddDestination = (e: React.FormEvent) => {
+  const handleAddDestination = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDestName.trim() || !newDestUrl.trim()) return;
-
-    const newDest: CustomDestination = {
-      id: `dest_${Date.now()}`,
-      workspaceId: workspace.id,
-      name: newDestName.trim(),
-      targetUrl: newDestUrl.trim(),
-      httpMethod: newDestMethod,
-      authType: newDestAuthType,
-      authHeader: newDestAuthHeader.trim() || undefined,
-      authSecret: newDestAuthSecret.trim() || undefined,
-      payloadFormat: newDestFormat,
-      status: 'ACTIVE',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      lastTestedAt: 'Vừa thêm',
-      lastStatus: 200,
-    };
-
-    setDestinations((prev) => [newDest, ...prev]);
-    setShowAddModal(false);
-    setNewDestName('');
-    setNewDestUrl('');
-    setNewDestAuthSecret('');
-    setNewDestAuthHeader('');
+    setSavingDestination(true);
+    setDestinationsError(null);
+    try {
+      const res = await fetch('/api/v1/destinations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-workspace-id': workspace.id,
+        },
+        credentials: 'include',
+        body: JSON.stringify({
+          name: newDestName.trim(),
+          targetUrl: newDestUrl.trim(),
+          httpMethod: newDestMethod,
+          authType: newDestAuthType,
+          authHeader: newDestAuthHeader.trim() || undefined,
+          authSecret: newDestAuthSecret.trim() || undefined,
+          payloadFormat: newDestFormat,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok || !json?.data?.destination) {
+        setDestinationsError(json?.error?.message || 'Không thể lưu đích đến Webhook.');
+        return;
+      }
+      const created = json.data.destination as CustomDestination;
+      setDestinations((prev) => [created, ...prev]);
+      setShowAddModal(false);
+      setNewDestName('');
+      setNewDestUrl('');
+      setNewDestAuthSecret('');
+      setNewDestAuthHeader('');
+    } catch {
+      setDestinationsError('Lỗi kết nối khi lưu đích đến Webhook.');
+    } finally {
+      setSavingDestination(false);
+    }
   };
 
-  const handleDeleteDestination = (id: string) => {
-    setDestinations((prev) => prev.filter((d) => d.id !== id));
+  const handleDeleteDestination = async (id: string) => {
+    setDestinationsError(null);
+    try {
+      const res = await fetch(`/api/v1/destinations/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'x-workspace-id': workspace.id },
+        credentials: 'include',
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        setDestinationsError(json?.error?.message || 'Không thể xóa đích đến Webhook.');
+        return;
+      }
+      setDestinations((prev) => prev.filter((d) => d.id !== id));
+    } catch {
+      setDestinationsError('Lỗi kết nối khi xóa đích đến Webhook.');
+    }
   };
 
   const handlePingTest = async (dest: CustomDestination) => {
     setTestingDestId(dest.id);
     setTestResult(null);
     try {
-      // Giả lập kiểm tra kết nối mạng thực tế
-      await new Promise((r) => setTimeout(r, 600));
+      const res = await fetch(`/api/v1/destinations/${encodeURIComponent(dest.id)}/test`, {
+        method: 'POST',
+        headers: { 'x-workspace-id': workspace.id },
+        credentials: 'include',
+      });
+      const json = await res.json();
+      const result = json?.data?.testResult as
+        | { ok: boolean; httpStatus: number; latencyMs?: number; message: string }
+        | undefined;
+      if (!res.ok || !json?.ok || !result) {
+        setTestResult({
+          id: dest.id,
+          ok: false,
+          message: json?.error?.message || 'Kiểm tra kết nối thất bại.',
+        });
+        return;
+      }
       setTestResult({
         id: dest.id,
-        ok: true,
-        message: `Đường truyền tốt (HTTP 200/201) · Độ trễ 124ms`,
+        ok: result.ok,
+        message: result.message,
       });
       setDestinations((prev) =>
         prev.map((d) =>
           d.id === dest.id
-            ? { ...d, lastTestedAt: 'Vừa xong', lastStatus: 200, lastError: null }
+            ? {
+                ...d,
+                lastTestedAt: new Date().toISOString(),
+                lastStatus: result.httpStatus,
+                lastError: result.ok ? null : result.message,
+              }
             : d
         )
       );
-    } catch (err) {
+    } catch {
       setTestResult({
         id: dest.id,
         ok: false,
-        message: 'Không phản hồi từ máy chủ đích',
+        message: 'Không thể kết nối tới máy chủ để kiểm tra Webhook.',
       });
     } finally {
       setTestingDestId(null);
@@ -537,6 +582,28 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
           </div>
 
           {/* Danh sách các website/app tùy biến đã kết nối */}
+          {destinationsError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{destinationsError}</span>
+            </div>
+          )}
+
+          {loadingDestinations && destinations.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+              Đang tải danh sách đích đến Webhook từ cơ sở dữ liệu...
+            </div>
+          ) : destinations.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-2">
+              <p className="text-sm font-semibold text-slate-800">
+                Chưa có đích đến Webhook nào được lưu
+              </p>
+              <p className="text-xs text-slate-500">
+                Bấm &quot;+ Kết Nối Web / App Mới&quot; để thêm WordPress, Telegram, Discord, Slack hoặc API nội bộ của bạn.
+              </p>
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {destinations.map((dest) => {
               const isTesting = testingDestId === dest.id;
@@ -833,10 +900,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 cursor-pointer"
+                  disabled={savingDestination}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>Lưu Và Kết Nối</span>
+                  <span>{savingDestination ? 'Đang lưu...' : 'Lưu Và Kết Nối'}</span>
                 </button>
               </div>
             </form>

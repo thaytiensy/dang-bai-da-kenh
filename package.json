@@ -20,8 +20,10 @@
     "@page-agent/core": "^1.12.4",
     "@page-agent/page-controller": "^1.12.4",
     "@types/three": "^0.187.0",
+    "@vercel/blob": "^2.9.0",
     "lucide-react": "^1.81.0",
     "next": "^16.4.6",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -31,6 +33,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

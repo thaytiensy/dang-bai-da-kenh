@@ -50,7 +50,6 @@ import {
   saveGeminiAuthConfig,
   transformGeminiRequestBody,
   verifyGeminiApiKey,
-  verifyProActivationCode,
   type CopilotSubscriptionState,
   type GeminiAuthConfig,
   type GeminiModelId,
@@ -322,10 +321,30 @@ export default function PageAgentCopilot({
     }
   };
 
-  const handleInstantQrActivation = () => {
+  const handleInstantQrActivation = async () => {
     setIsActivatingPro(true);
     setProModalFeedback(null);
-    setTimeout(() => {
+    try {
+      const res = await fetch('/api/v1/billing/copilot-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          mode: 'qr_check',
+          orderCode: proOrderCode,
+          billingCycle: selectedProCycle,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        setProModalFeedback({
+          ok: false,
+          text:
+            json?.error?.message ||
+            `Chưa ghi nhận thanh toán cho đơn ${proOrderCode}. Vui lòng nhập mã kích hoạt được cấp sau khi đối soát.`,
+        });
+        return;
+      }
       const upgraded = activateProSubscription({
         billingCycle: selectedProCycle,
         method: 'qr_instant',
@@ -333,40 +352,69 @@ export default function PageAgentCopilot({
         currentRunsUsed: subscription.freeRunsUsed,
       });
       setSubscription(upgraded);
-      setIsActivatingPro(false);
       setLiveStatus('Pro · Không giới hạn');
       setProModalFeedback({
         ok: true,
-        text: `Kích hoạt thành công ${activeProPlan.name} (mã đơn ${proOrderCode})! Toàn bộ tính năng Trợ lý AI Pro đã sẵn sàng.`,
+        text: `Kích hoạt thành công ${activeProPlan.name} (mã đơn ${proOrderCode})!`,
+      });
+    } catch {
+      setProModalFeedback({
+        ok: false,
+        text: 'Không thể kết nối máy chủ kiểm tra trạng thái thanh toán.',
+      });
+    } finally {
+      setIsActivatingPro(false);
+    }
+  };
+
+  const handleActivateByCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsActivatingPro(true);
+    setProModalFeedback(null);
+    try {
+      const res = await fetch('/api/v1/billing/copilot-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          mode: 'activation_code',
+          activationCode: proActivationCodeInput,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        setProModalFeedback({
+          ok: false,
+          text: json?.error?.message || 'Mã kích hoạt Pro không hợp lệ.',
+        });
+        return;
+      }
+      const cycle = json.data?.billingCycle === 'yearly' ? 'yearly' : 'monthly';
+      const upgraded = activateProSubscription({
+        billingCycle: cycle,
+        method: 'activation_code',
+        orderCode: proActivationCodeInput.trim().toUpperCase(),
+        currentRunsUsed: subscription.freeRunsUsed,
+      });
+      setSubscription(upgraded);
+      setProActivationCodeInput('');
+      setLiveStatus('Pro · Không giới hạn');
+      setProModalFeedback({
+        ok: true,
+        text: json.data?.message || 'Kích hoạt gói Trợ lý AI Pro thành công!',
       });
       pushLog({
         kind: 'success',
-        text: `Đã nâng cấp ${activeProPlan.name} thành công! Mở khóa không giới hạn lượt, điền biểu mẫu & xử lý dữ liệu thông minh.`,
+        text: json.data?.message || 'Kích hoạt gói Trợ lý AI Pro thành công!',
       });
-    }, 650);
-  };
-
-  const handleActivateByCode = (e: React.FormEvent) => {
-    e.preventDefault();
-    const check = verifyProActivationCode(proActivationCodeInput);
-    if (!check.ok) {
-      setProModalFeedback({ ok: false, text: check.message });
-      return;
+    } catch {
+      setProModalFeedback({
+        ok: false,
+        text: 'Lỗi kết nối máy chủ khi xác thực mã kích hoạt.',
+      });
+    } finally {
+      setIsActivatingPro(false);
     }
-    const upgraded = activateProSubscription({
-      billingCycle: check.billingCycle,
-      method: 'activation_code',
-      orderCode: proActivationCodeInput.trim().toUpperCase(),
-      currentRunsUsed: subscription.freeRunsUsed,
-    });
-    setSubscription(upgraded);
-    setProActivationCodeInput('');
-    setLiveStatus('Pro · Không giới hạn');
-    setProModalFeedback({ ok: true, text: check.message });
-    pushLog({
-      kind: 'success',
-      text: check.message,
-    });
   };
 
   const handleVerifyAndSave = async () => {

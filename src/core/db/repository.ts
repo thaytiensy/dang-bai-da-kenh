@@ -176,17 +176,11 @@ export class LocalStoreRepository implements Repository {
 
   protected async persist(): Promise<void> {
     if (!this.filePath) return;
-    try {
-      const dir = path.dirname(this.filePath);
-      await fs.mkdir(dir, { recursive: true });
-      const tempFile = `${this.filePath}.${crypto.randomUUID()}.tmp`;
-      await fs.writeFile(tempFile, JSON.stringify(this.state, null, 2), 'utf8');
-      await fs.rename(tempFile, this.filePath);
-    } catch (err) {
-      // Trong môi trường serverless (như Vercel), ghi tệp có thể bị hạn chế quyền hoặc ổ đĩa chỉ đọc
-      // Hệ thống ghi log cảnh báo và tiếp tục vận hành trên bộ nhớ đang chạy
-      console.warn('[Repository] Không thể lưu tệp trạng thái, duy trì bộ nhớ:', err);
-    }
+    const dir = path.dirname(this.filePath);
+    await fs.mkdir(dir, { recursive: true });
+    const tempFile = `${this.filePath}.${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(tempFile, JSON.stringify(this.state, null, 2), 'utf8');
+    await fs.rename(tempFile, this.filePath);
   }
 
   public async runInTransaction<T>(fn: () => Promise<T>): Promise<T> {

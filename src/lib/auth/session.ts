@@ -10,9 +10,6 @@ const globalForSecret = globalThis as unknown as {
   __dangBaiDevSessionSecret?: string;
 };
 
-const DEFAULT_FALLBACK_SECRET =
-  'dang-bai-da-kenh-secure-session-signing-secret-key-2026-saas-core';
-
 export function getSessionSecret(): string {
   const envSecret =
     process.env.SESSION_SECRET?.trim() ||
@@ -21,7 +18,15 @@ export function getSessionSecret(): string {
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
-  return DEFAULT_FALLBACK_SECRET;
+  const isBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';
+  const isProdRuntime = process.env.VERCEL === '1' && !isBuildPhase;
+  if (isProdRuntime) {
+    throw new Error('Thiếu biến môi trường SESSION_SECRET hoặc AUTH_SESSION_SECRET trên môi trường chính thức.');
+  }
+  if (!globalForSecret.__dangBaiDevSessionSecret) {
+    globalForSecret.__dangBaiDevSessionSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return globalForSecret.__dangBaiDevSessionSecret;
 }
 
 function toBase64Url(input: string | Buffer): string {

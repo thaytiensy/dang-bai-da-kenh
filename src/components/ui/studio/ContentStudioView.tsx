@@ -316,15 +316,12 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
 
   const handleUploadLocalFile = async (file: File) => {
     const isVideo = file.type.startsWith('video/');
-    const objectUrl = URL.createObjectURL(file);
     const cropMode = media?.cropMode ?? 'smart_focus';
 
     setMediaUploading(true);
     try {
       const presigned = await onPresignMedia(file, cropMode);
       if (!presigned) {
-        URL.revokeObjectURL(objectUrl);
-        onToast('Không thể tải tệp lên máy chủ lưu trữ. Vui lòng thử lại.', 'error');
         return;
       }
       setMedia({
@@ -332,7 +329,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         name: file.name,
         kind: isVideo ? 'video' : 'image',
         url: presigned.publicUrl,
-        previewUrl: objectUrl,
+        previewUrl: presigned.publicUrl,
         width: 1080,
         height: 1920,
         durationSec: isVideo ? 35 : undefined,
@@ -344,7 +341,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         watermarkApplied: true,
       });
       onToast(
-        `Đã cấp mã lưu trữ cho "${file.name}" và áp Lưới Vùng An Toàn 9:16 (860×1180).`,
+        `Đã tải lên "${file.name}" và lưu bền vững trên Vercel Blob.`,
         'success'
       );
     } finally {

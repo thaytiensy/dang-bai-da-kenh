@@ -201,7 +201,48 @@ export class YouTubeAdapter implements ChannelAdapter {
       return this.mapHttpFailure(insertRes.status, insertRes.headers, insertRes.data);
     }
 
-    const videoId = String(insertRes.data.id ?? '');
+    let videoId = String(insertRes.data.id ?? '');
+    const uploadLocation = insertRes.headers.location || insertRes.headers.Location;
+    if (uploadLocation && !videoId && payload.mediaItems[0]?.url) {
+      const mediaUrl = payload.mediaItems[0].url;
+      const mediaRes = await fetch(mediaUrl);
+      if (!mediaRes.ok) {
+        return {
+          ok: false,
+          sandbox: false,
+          httpStatus: mediaRes.status,
+          errorCode: 'MEDIA_FETCH_FAILED',
+          errorMessage: `Không thể tải tệp video nguồn để đẩy lên YouTube (HTTP ${mediaRes.status}).`,
+          retryable: mediaRes.status >= 500,
+        };
+      }
+      const bytes = await mediaRes.arrayBuffer();
+      const uploadRes = await fetch(uploadLocation, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': payload.mediaItems[0].mimeType || 'video/mp4',
+          'Content-Length': String(bytes.byteLength),
+        },
+        body: bytes,
+      });
+      const uploadJson = (await uploadRes.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!uploadRes.ok) {
+        return this.mapHttpFailure(uploadRes.status, {}, uploadJson);
+      }
+      videoId = String(uploadJson.id ?? '');
+    }
+
+    if (!videoId) {
+      return {
+        ok: false,
+        sandbox: false,
+        httpStatus: 502,
+        errorCode: 'YOUTUBE_MISSING_VIDEO_ID',
+        errorMessage: 'YouTube chưa trả về mã video sau khi tải lên.',
+        retryable: true,
+      };
+    }
     if (payload.firstComment && videoId) {
       await http.request({
         url: 'https://www.googleapis.com/youtube/v3/commentThreads?part=snippet',

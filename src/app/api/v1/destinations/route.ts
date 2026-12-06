@@ -9,9 +9,12 @@ export async function GET(request: NextRequest) {
     const tenant = await requireTenantContext(request);
     if (!tenant.ok) return tenant.response;
 
-    const destinations = await appRuntime.listCustomDestinations(tenant.ctx.workspace.id);
+    const [destinations, keyInfo] = await Promise.all([
+      appRuntime.listCustomDestinations(tenant.ctx.workspace.id),
+      appRuntime.ensureWorkspaceInboundApiKey(tenant.ctx.workspace.id),
+    ]);
     return ok(
-      { destinations },
+      { destinations, inboundApiKey: keyInfo.apiKey },
       {
         workspaceId: tenant.ctx.workspace.id,
         pagination: { total: destinations.length, page: 1, pageSize: destinations.length || 20 },

@@ -7,6 +7,8 @@ import {
   CHANNEL_LABELS,
   CryptoVault,
   LocalStoreRepository,
+  PostgresRepository,
+  type AppExtendedRepository,
   PLAN_LABELS,
   PLAN_LIMITS,
   QuotaGuard,
@@ -233,11 +235,12 @@ interface ExtendedPostFields {
 }
 
 interface RuntimeInstances {
-  repo: AppRepository;
+  repo: AppExtendedRepository;
   vault: CryptoVault;
   auth: AuthService;
   quota: QuotaGuard;
   scheduler: Scheduler;
+  storageMode: 'postgres' | 'du-phong';
 }
 
 const globalForRuntime = globalThis as unknown as {
@@ -262,12 +265,22 @@ function resolveStoreFilePath(): string | undefined {
   return path.join(process.cwd(), '.data', 'dang-bai-da-kenh.json');
 }
 function createRuntime(): RuntimeInstances {
-  const filePath = resolveStoreFilePath();
-  const repo = new AppRepository({ filePath });
+  const isProdRuntime =
+    process.env.VERCEL === '1' && process.env.NEXT_PHASE !== 'phase-production-build';
+  const dbUrl = !isTestEnvironment() ? process.env.DATABASE_URL?.trim() : '';
+  const storageMode: 'postgres' | 'du-phong' = dbUrl ? 'postgres' : 'du-phong';
+  const repo: AppExtendedRepository = dbUrl
+    ? new PostgresRepository(dbUrl)
+    : new AppRepository({ filePath: resolveStoreFilePath() });
+
   const masterKey =
     process.env.CRYPTO_MASTER_KEY?.trim() ||
     process.env.TOKEN_ENCRYPTION_KEY?.trim() ||
-    crypto.randomBytes(32).toString('hex');
+    (isProdRuntime
+      ? (() => {
+          throw new Error('Thiếu CRYPTO_MASTER_KEY hoặc TOKEN_ENCRYPTION_KEY ở môi trường chính thức.');
+        })()
+      : crypto.randomBytes(32).toString('hex'));
   const vault = new CryptoVault({
     activeKeyVersion: process.env.CRYPTO_KEY_VERSION?.trim() || 'v1',
     keys: {
@@ -277,11 +290,15 @@ function createRuntime(): RuntimeInstances {
   const sessionSecret =
     process.env.AUTH_SESSION_SECRET?.trim() ||
     process.env.SESSION_SECRET?.trim() ||
-    crypto.randomBytes(32).toString('hex');
+    (isProdRuntime
+      ? (() => {
+          throw new Error('Thiếu AUTH_SESSION_SECRET hoặc SESSION_SECRET ở môi trường chính thức.');
+        })()
+      : crypto.randomBytes(32).toString('hex'));
   const auth = new AuthService(repo, { sessionSecret });
   const quota = new QuotaGuard(repo);
   const scheduler = new Scheduler(repo, auth, quota, vault);
-  return { repo, vault, auth, quota, scheduler };
+  return { repo, vault, auth, quota, scheduler, storageMode };
 }
 
 export function getRuntime(): RuntimeInstances {
@@ -585,7 +602,7 @@ async function buildAiChannelVariants(params: {
     platforms: channels.map(toAiChannel),
     policyModeOverride: policyMode as AiPolicyMode,
     isCommerce: policyMode === 'strict_ecommerce',
-    preferFallback: true,
+    preferFallback: !process.env.OPENAI_API_KEY?.trim(),
   });
 
   const now = new Date().toISOString();
@@ -1398,6 +1415,12 @@ export const appRuntime = {
       accountHandle?: string;
       externalAccountId?: string;
       replaceExistingChannel?: boolean;
+      realTokens?: {
+        accessToken: string;
+        refreshToken?: string | null;
+        expiresInSeconds?: number | null;
+        metadata?: Record<string, unknown>;
+      };
     }
   ): Promise<ConnectedAccount> {
     const { repo, vault, quota } = getRuntime();
@@ -1406,37 +1429,48 @@ export const appRuntime = {
       throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
     }
 
+    if (input.authMode === 'live' && !input.realTokens?.accessToken) {
+      throw new StoreError(
+        400,
+        'OAUTH_REQUIRED',
+        'Kết nối chế độ Thực tế (live) bắt buộc phải hoàn tất xác thực OAuth để nhận token thật từ nhà cung cấp.'
+      );
+    }
+
     const existingForChannel = (await repo.listConnectedAccounts(workspaceId, input.channel)).find(
       (a) => a.status !== 'REVOKED'
     );
 
     const now = new Date().toISOString();
-    const encAccess = vault.encrypt(
-      `${input.authMode}_access_${input.channel}_${crypto.randomUUID()}`,
-      workspaceId
-    );
-    const encRefresh = vault.encrypt(
-      `${input.authMode}_refresh_${input.channel}_${crypto.randomUUID()}`,
-      workspaceId
-    );
+    const accessSecret =
+      input.authMode === 'live'
+        ? input.realTokens!.accessToken
+        : `sandbox_access_${input.channel}_${crypto.randomUUID()}`;
+    const refreshSecret =
+      input.authMode === 'live'
+        ? (input.realTokens?.refreshToken ?? null)
+        : `sandbox_refresh_${input.channel}_${crypto.randomUUID()}`;
+    const encAccess = vault.encrypt(accessSecret, workspaceId);
+    const encRefresh = refreshSecret ? vault.encrypt(refreshSecret, workspaceId) : null;
+    const expiresInMs =
+      input.realTokens?.expiresInSeconds && input.realTokens.expiresInSeconds > 0
+        ? input.realTokens.expiresInSeconds * 1000
+        : (input.authMode === 'live' ? 60 : 30) * 24 * 60 * 60 * 1000;
 
     if (input.replaceExistingChannel && existingForChannel) {
       const updated = await repo.updateConnectedAccount(workspaceId, existingForChannel.id, {
         mode: input.authMode as CoreAuthMode,
+        externalAccountId: input.externalAccountId?.trim() || existingForChannel.externalAccountId,
         displayName: input.accountName.trim(),
         encryptedAccessToken: encAccess.ciphertext,
-        encryptedRefreshToken: encRefresh.ciphertext,
+        encryptedRefreshToken: encRefresh?.ciphertext ?? null,
         keyVersion: encAccess.keyVersion,
-        tokenExpiresAt:
-          input.authMode === 'live'
-            ? new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString()
-            : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        tokenExpiresAt: new Date(Date.now() + expiresInMs).toISOString(),
         status: 'ACTIVE',
         metadata: {
           ...existingForChannel.metadata,
+          ...(input.realTokens?.metadata ?? {}),
           accountHandle: input.accountHandle?.trim() ?? existingForChannel.metadata.accountHandle,
-          verifiedDomain: 'https://cdn.dangbaidakenh.vn',
-          zaloPlan: 'GROWTH',
         },
         updatedAt: now,
       });
@@ -1459,17 +1493,13 @@ export const appRuntime = {
         input.externalAccountId?.trim() || `${input.channel}_${id.slice(4, 12)}`,
       displayName: input.accountName.trim(),
       encryptedAccessToken: encAccess.ciphertext,
-      encryptedRefreshToken: encRefresh.ciphertext,
+      encryptedRefreshToken: encRefresh?.ciphertext ?? null,
       keyVersion: encAccess.keyVersion,
-      tokenExpiresAt:
-        input.authMode === 'live'
-          ? new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString()
-          : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      tokenExpiresAt: new Date(Date.now() + expiresInMs).toISOString(),
       status: 'ACTIVE',
       metadata: {
+        ...(input.realTokens?.metadata ?? {}),
         accountHandle: input.accountHandle?.trim() ?? `@${ws.slug.slice(0, 18)}`,
-        verifiedDomain: 'https://cdn.dangbaidakenh.vn',
-        zaloPlan: 'GROWTH',
       },
       createdAt: now,
       updatedAt: now,
@@ -1935,7 +1965,7 @@ export const appRuntime = {
       ],
       policyModeOverride: policyMode as AiPolicyMode,
       isCommerce: policyMode === 'strict_ecommerce',
-      preferFallback: true,
+      preferFallback: !process.env.OPENAI_API_KEY?.trim(),
     });
 
     for (const v of variants) {
@@ -2346,6 +2376,20 @@ export const appRuntime = {
     };
   },
 
+  async ensureWorkspaceInboundApiKey(workspaceId: string): Promise<{ apiKey: string; ownerId: string }> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) {
+      throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    }
+    if (ws.apiKey && ws.apiKey.trim()) {
+      return { apiKey: ws.apiKey.trim(), ownerId: ws.ownerId };
+    }
+    const generatedKey = `wk_${crypto.randomBytes(18).toString('hex')}`;
+    await repo.updateWorkspace(workspaceId, { apiKey: generatedKey });
+    return { apiKey: generatedKey, ownerId: ws.ownerId };
+  },
+
   async listCustomDestinations(workspaceId: string): Promise<CustomDestination[]> {
     const { repo } = getRuntime();
     return repo.listCustomDestinations(workspaceId);
@@ -2418,6 +2462,36 @@ export const appRuntime = {
       lastError: result.ok ? null : result.errorMessage,
     });
     return result;
+  },
+
+  async checkHealth(): Promise<{
+    service: string;
+    mode: 'postgres' | 'du-phong';
+    database: 'ok' | 'local';
+    blobConfigured: boolean;
+    status: string;
+  }> {
+    const { repo, storageMode } = getRuntime();
+    if (storageMode === 'postgres' && repo.ping) {
+      const alive = await repo.ping();
+      if (!alive) {
+        throw new Error('PostgreSQL không phản hồi lệnh kiểm tra SELECT 1.');
+      }
+      return {
+        service: 'dang-bai-da-kenh',
+        mode: 'postgres',
+        database: 'ok',
+        blobConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim()),
+        status: 'hoat-dong-tot',
+      };
+    }
+    return {
+      service: 'dang-bai-da-kenh',
+      mode: 'du-phong',
+      database: 'local',
+      blobConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim()),
+      status: 'hoat-dong-tot',
+    };
   },
 };
 
