@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
+import { ContentQualityLab } from './ContentQualityLab';
+import { scoreHook } from '@/core/ai/content-quality';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -368,18 +370,34 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
                 Gợi ý 3 Hook A/B/C (bấm để chọn làm tiêu đề mở bài):
               </p>
               <div className="space-y-1">
-                {abHooks.map((h) => (
-                  <button
-                    key={h.id}
-                    type="button"
-                    disabled={isViewer}
-                    onClick={() => onChangeMasterTitle(h.hookText)}
-                    className="w-full text-left rounded-lg border border-white bg-white/90 hover:border-indigo-300 px-2.5 py-1.5 text-[11px] transition cursor-pointer"
-                  >
-                    <span className="font-bold text-indigo-700 mr-1.5">[{h.angle}]</span>
-                    <span className="text-slate-800">{h.hookText}</span>
-                  </button>
-                ))}
+                {abHooks.map((h) => {
+                  const hs = scoreHook(h.hookText);
+                  return (
+                    <button
+                      key={h.id}
+                      type="button"
+                      disabled={isViewer}
+                      onClick={() => onChangeMasterTitle(h.hookText)}
+                      className="w-full text-left rounded-lg border border-white bg-white/90 hover:border-indigo-300 px-2.5 py-1.5 text-[11px] transition cursor-pointer flex items-start justify-between gap-2"
+                    >
+                      <span>
+                        <span className="font-bold text-indigo-700 mr-1.5">[{h.angle}]</span>
+                        <span className="text-slate-800">{h.hookText}</span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                          hs.grade === 'STRONG'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : hs.grade === 'OK'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {hs.score} · {hs.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -633,6 +651,19 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
           </div>
         )}
       </section>
+
+      {/* Bộ Kiểm Duyệt Chất Lượng Nội Dung (Hook · Khử Mùi AI · Vạch Cắt 125 ký tự · Nhịp Video) */}
+      <ContentQualityLab
+        title={masterTitle}
+        content={masterContent}
+        cta={cta}
+        isViewer={isViewer}
+        onApplyHumanized={(cleanTitle, cleanContent, cleanCta) => {
+          onChangeMasterTitle(cleanTitle);
+          onChangeMasterContent(cleanContent);
+          onChangeCta(cleanCta);
+        }}
+      />
 
       {/* 3. Hình ảnh, Video & Xử lý Lưới Vùng An Toàn */}
       <section
