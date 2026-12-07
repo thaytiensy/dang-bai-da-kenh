@@ -812,7 +812,7 @@ export class PostgresRepository implements AppExtendedRepository {
         variant.workspaceId,
         variant.postId,
         variant.channel,
-        variant.accountId,
+        variant.accountId && variant.accountId.trim() ? variant.accountId.trim() : null,
         variant.caption,
         JSON.stringify(variant.hashtags ?? []),
         JSON.stringify(variant.mediaItems ?? []),
@@ -856,7 +856,8 @@ export class PostgresRepository implements AppExtendedRepository {
       vals.push(val);
       sets.push(`${col} = $${vals.length}${cast}`);
     };
-    if (patch.accountId !== undefined) push('account_id', patch.accountId);
+    if (patch.accountId !== undefined)
+      push('account_id', patch.accountId && patch.accountId.trim() ? patch.accountId.trim() : null);
     if (patch.caption !== undefined) push('caption', patch.caption);
     if (patch.hashtags !== undefined) push('hashtags', JSON.stringify(patch.hashtags), '::jsonb');
     if (patch.mediaItems !== undefined) push('media_items', JSON.stringify(patch.mediaItems), '::jsonb');
