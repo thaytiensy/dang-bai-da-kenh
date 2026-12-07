@@ -263,6 +263,19 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Creator Quality Lab ngay đầu trang để thấy điểm Hook, Khử mùi AI & Vạch cắt tức thì */}
+      <ContentQualityLab
+        title={masterTitle}
+        content={masterContent}
+        cta={cta}
+        isViewer={isViewer}
+        onApplyHumanized={(cleanTitle, cleanContent, cleanCta) => {
+          onChangeMasterTitle(cleanTitle);
+          onChangeMasterContent(cleanContent);
+          onChangeCta(cleanCta);
+        }}
+      />
+
       {/* 1. Nội dung Gốc & Bộ lọc chính sách / Giọng văn */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -651,19 +664,6 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
           </div>
         )}
       </section>
-
-      {/* Bộ Kiểm Duyệt Chất Lượng Nội Dung (Hook · Khử Mùi AI · Vạch Cắt 125 ký tự · Nhịp Video) */}
-      <ContentQualityLab
-        title={masterTitle}
-        content={masterContent}
-        cta={cta}
-        isViewer={isViewer}
-        onApplyHumanized={(cleanTitle, cleanContent, cleanCta) => {
-          onChangeMasterTitle(cleanTitle);
-          onChangeMasterContent(cleanContent);
-          onChangeCta(cleanCta);
-        }}
-      />
 
       {/* 3. Hình ảnh, Video & Xử lý Lưới Vùng An Toàn */}
       <section

@@ -47,18 +47,18 @@ export function ContentQualityLab({
   };
 
   return (
-    <section className="rounded-2xl border border-indigo-200/80 bg-gradient-to-br from-white via-indigo-50/30 to-slate-50/60 p-4 sm:p-5 shadow-2xs space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700">
+    <section className="rounded-2xl border border-slate-800/15 bg-white overflow-hidden shadow-sm">
+      <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 text-white">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-tr from-fuchsia-500 via-rose-500 to-amber-500 text-white shadow-sm">
             <Sparkles className="w-4 h-4" />
           </div>
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Bộ Kiểm Duyệt Chất Lượng Nội Dung (Hook · Khử Mùi AI · Vạch Cắt · Nhịp Video)
+            <h3 className="text-sm font-bold text-white">
+              Creator Quality Lab · Chấm Hook · Khử Mùi AI · Vạch Cắt 125 ký tự
             </h3>
-            <p className="text-[11px] text-slate-500">
-              Chấm điểm tức thì trước khi đăng — mô phỏng chuẩn quy trình sáng tạo nội dung thực chiến
+            <p className="text-[11px] text-slate-300">
+              Chuẩn quy trình kiểm duyệt trước khi xuất bản đa kênh
             </p>
           </div>
         </div>
@@ -66,13 +66,15 @@ export function ContentQualityLab({
           <button
             type="button"
             onClick={handleOneClickHumanize}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-fuchsia-500 to-rose-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:opacity-95 cursor-pointer"
           >
             <Wand2 className="w-3.5 h-3.5" />
             <span>Khử mùi AI (1 chạm)</span>
           </button>
         )}
       </div>
+
+      <div className="p-4 sm:p-5 space-y-4 bg-slate-50/40">
 
       {/* 3 thẻ điểm tổng quan */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -219,6 +221,7 @@ export function ContentQualityLab({
           </div>
         </div>
       )}
+      </div>
     </section>
   );
 }

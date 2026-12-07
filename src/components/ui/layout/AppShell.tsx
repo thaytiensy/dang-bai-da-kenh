@@ -194,20 +194,20 @@ export const AppShell: React.FC<AppShellProps> = ({
         {/* Thương hiệu */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-tr from-fuchsia-600 via-rose-500 to-amber-500 text-white shadow-md shadow-rose-950/30">
               <Layers className="w-4 h-4" />
             </div>
             <div>
-              <p className="text-sm font-extrabold tracking-tight text-slate-900 leading-none">
+              <p className="text-sm font-extrabold tracking-tight text-white leading-none">
                 Đăng Bài Đa Kênh
               </p>
-              <p className="text-[11px] font-medium text-slate-500 mt-0.5">
-                PR · Marketing · Review SP
+              <p className="text-[11px] font-medium text-slate-400 mt-0.5">
+                Creator Studio · PR &amp; Review
               </p>
             </div>
           </div>
-          <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-            v2
+          <span className="rounded-md bg-fuchsia-500/20 border border-fuchsia-400/30 px-1.5 py-0.5 text-[10px] font-bold text-fuchsia-200">
+            v3
           </span>
         </div>
 
@@ -217,11 +217,11 @@ export const AppShell: React.FC<AppShellProps> = ({
             type="button"
             onClick={() => setSwitcherOpen((o) => !o)}
             aria-expanded={switcherOpen}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-left hover:bg-white transition cursor-pointer"
+            className="w-full rounded-xl border border-slate-800 bg-slate-900/90 p-2.5 text-left hover:bg-slate-800/90 transition cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <p className="truncate text-xs font-bold text-slate-900">
+                <p className="truncate text-xs font-bold text-white">
                   {activeWorkspace.name}
                 </p>
                 <div className="mt-1 flex items-center gap-1.5 flex-wrap">
@@ -230,13 +230,13 @@ export const AppShell: React.FC<AppShellProps> = ({
                   >
                     {ROLE_LABELS[activeWorkspace.role]}
                   </span>
-                  <span className="inline-flex items-center rounded-md bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                  <span className="inline-flex items-center rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200">
                     {PLAN_LABELS[activeWorkspace.plan]}
                   </span>
                 </div>
               </div>
               <ChevronDown
-                className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${
+                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
                   switcherOpen ? 'rotate-180' : ''
                 }`}
               />
@@ -312,8 +312,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }}
                 className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer ${
                   active
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-fuchsia-600 via-rose-500 to-indigo-600 text-white shadow-md shadow-fuchsia-950/40'
+                    : 'text-slate-300 hover:bg-slate-900 hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -383,7 +383,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 flex">
       {/* Sidebar cố định trên Desktop */}
-      <aside className="hidden lg:block w-[264px] shrink-0 border-r border-slate-200 bg-white sticky top-0 h-screen overflow-y-auto">
+      <aside className="hidden lg:block w-[264px] shrink-0 border-r border-slate-800 bg-slate-950 text-slate-100 sticky top-0 h-screen overflow-y-auto">
         {sidebarContent}
       </aside>
 
