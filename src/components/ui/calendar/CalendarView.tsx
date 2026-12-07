@@ -5,6 +5,8 @@ import {
   AlertOctagon,
   CalendarDays,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   FileSearch,
   FlaskConical,
@@ -12,6 +14,7 @@ import {
   List,
   PenLine,
   Play,
+  Plus,
   Radio,
   RotateCcw,
   ShieldCheck,
@@ -69,10 +72,28 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onEditPostInStudio,
   onDeletePost,
 }) => {
-  const [viewMode, setViewMode] = useState<'matrix' | 'list'>('matrix');
+  const [viewMode, setViewMode] = useState<'month' | 'matrix' | 'list'>('month');
   const [statusFilter, setStatusFilter] = useState<'ALL' | PostStatus>('ALL');
   const [runningQueue, setRunningQueue] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+
+  const monthDays = useMemo(() => {
+    const first = new Date(calendarMonth.year, calendarMonth.month, 1);
+    const totalDays = new Date(calendarMonth.year, calendarMonth.month + 1, 0).getDate();
+    const startOffset = (first.getDay() + 6) % 7; // Monday = 0
+    const cells: Array<{ dateStr: string; dayNum: number } | null> = [];
+    for (let i = 0; i < startOffset; i += 1) cells.push(null);
+    for (let d = 1; d <= totalDays; d += 1) {
+      const mm = String(calendarMonth.month + 1).padStart(2, '0');
+      const dd = String(d).padStart(2, '0');
+      cells.push({ dateStr: `${calendarMonth.year}-${mm}-${dd}`, dayNum: d });
+    }
+    return cells;
+  }, [calendarMonth]);
 
   const handleRunQueue = async () => {
     if (!onRunDueQueue) return;
@@ -137,6 +158,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <div className="inline-flex rounded-xl bg-slate-100 p-1">
             <button
               type="button"
+              onClick={() => setViewMode('month')}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                viewMode === 'month'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600'
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              <span>Lịch Tháng</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setViewMode('matrix')}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer ${
                 viewMode === 'matrix'
@@ -145,7 +178,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
-              <span>Ma trận Tuần</span>
+              <span>Ma trận Kênh</span>
             </button>
             <button
               type="button"
@@ -182,6 +215,105 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           >
             Mở Xưởng Nội Dung
           </button>
+        </div>
+      ) : viewMode === 'month' ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-bold text-slate-900">
+              Tháng {calendarMonth.month + 1} / {calendarMonth.year}
+            </h4>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setCalendarMonth((prev) =>
+                    prev.month === 0
+                      ? { year: prev.year - 1, month: 11 }
+                      : { year: prev.year, month: prev.month - 1 }
+                  )
+                }
+                className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-50 cursor-pointer"
+                aria-label="Tháng trước"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setCalendarMonth((prev) =>
+                    prev.month === 11
+                      ? { year: prev.year + 1, month: 0 }
+                      : { year: prev.year, month: prev.month + 1 }
+                  )
+                }
+                className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-50 cursor-pointer"
+                aria-label="Tháng sau"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-bold text-slate-500">
+            {['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'CN'].map((d) => (
+              <div key={d} className="py-1">
+                {d}
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 gap-1.5">
+            {monthDays.map((cell, idx) => {
+              if (!cell) {
+                return <div key={`empty-${idx}`} className="min-h-[86px] rounded-xl bg-slate-50/50" />;
+              }
+              const dayJobs = workspaceJobs.filter((j) =>
+                j.scheduledAtUtc7.startsWith(cell.dateStr)
+              );
+              return (
+                <div
+                  key={cell.dateStr}
+                  className="min-h-[86px] rounded-xl border border-slate-200 bg-white p-1.5 flex flex-col justify-between gap-1 hover:border-indigo-300 transition"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700">{cell.dayNum}</span>
+                    {canAct && (
+                      <button
+                        type="button"
+                        onClick={onGoToStudio}
+                        title={`Tạo bài cho ngày ${cell.dateStr}`}
+                        className="rounded p-0.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    {dayJobs.slice(0, 3).map((j) => {
+                      const st = STATUS_BADGE[j.status];
+                      const hhmm = j.scheduledAtUtc7.slice(11, 16);
+                      return (
+                        <button
+                          key={j.id}
+                          type="button"
+                          onClick={() => onOpenLogs(j.id)}
+                          className={`w-full text-left rounded-md border px-1.5 py-0.5 text-[10px] font-semibold truncate cursor-pointer ${st.cls}`}
+                          title={`${hhmm} · ${j.title}`}
+                        >
+                          {hhmm} {j.title}
+                        </button>
+                      );
+                    })}
+                    {dayJobs.length > 3 && (
+                      <p className="text-[10px] text-slate-500 text-center">
+                        +{dayJobs.length - 3} bài
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : viewMode === 'matrix' ? (
         /* Bảng ma trận Bài × Kênh */

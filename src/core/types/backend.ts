@@ -207,10 +207,17 @@ export interface User {
 }
 
 export interface BrandProfile {
+  shopName?: string;
+  niche?: string;
+  websiteOrShopUrl?: string;
+  watermarkText?: string;
+  watermarkPosition?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  coverThemeColor?: string;
   tone?: string;
   targetAudience?: string;
   policyMode?: 'strict_ecommerce' | 'social_brand';
   defaultHashtags?: string[];
+  brandKeywords?: string[];
   forbiddenTerms?: string[];
 }
 
@@ -296,6 +303,19 @@ export interface MediaItem {
   altText?: string;
 }
 
+export type ContentFrameworkId =
+  | 'social_promo'
+  | 'pr_article'
+  | 'product_review'
+  | 'comparison_ab'
+  | 'video_script_3s';
+
+export interface AbHookOption {
+  id: string;
+  angle: string;
+  hookText: string;
+}
+
 export interface Post {
   id: string;
   workspaceId: string;
@@ -311,6 +331,10 @@ export interface Post {
   timezone: string;
   source?: string; // e.g., 'web_ingest', 'inbound_webhook', 'studio'
   sourceUrl?: string; // URL nguồn nếu thu thập từ web
+  productId?: string | null;
+  campaignId?: string | null;
+  contentFramework?: ContentFrameworkId | null;
+  abHooks?: AbHookOption[];
   createdAt: string;
   updatedAt: string;
 }
@@ -452,4 +476,117 @@ export interface OAuthConsumedNonceRecord {
   nonce: string;
   expiresAt: string;
   consumedAt: string;
+}
+
+export interface ProductReviewInsights {
+  pros: string[];
+  cons: string[];
+  buyerPersona: string;
+  compareTarget?: string;
+}
+
+export interface ProductRecord {
+  id: string;
+  workspaceId: string;
+  name: string;
+  slug: string;
+  category: string;
+  priceVnd: number;
+  salePriceVnd: number | null;
+  uspPoints: string[];
+  targetAudience: string;
+  reviewInsights: ProductReviewInsights;
+  destinationUrl: string | null;
+  affiliateUrl: string | null;
+  imageUrls: string[];
+  status: 'ACTIVE' | 'ARCHIVED';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CampaignGoal = 'pr' | 'review' | 'launch' | 'promotion' | 'evergreen';
+
+export interface CampaignRecord {
+  id: string;
+  workspaceId: string;
+  productId: string | null;
+  name: string;
+  goal: CampaignGoal;
+  utmCampaign: string;
+  startDate: string | null;
+  endDate: string | null;
+  status: 'ACTIVE' | 'PAUSED' | 'COMPLETED';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShortLinkRecord {
+  id: string;
+  workspaceId: string;
+  campaignId: string | null;
+  productId: string | null;
+  postId: string | null;
+  code: string;
+  title: string;
+  channel: ChannelId | null;
+  destinationUrl: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmContent: string | null;
+  clicksCount: number;
+  lastClickedAt: string | null;
+  createdAt: string;
+}
+
+export interface ShortLinkClickRecord {
+  id: string;
+  shortLinkId: string;
+  workspaceId: string;
+  channel: ChannelId | null;
+  referrer: string | null;
+  userAgent: string | null;
+  clickedAt: string;
+}
+
+export interface LandingPageLinkItem {
+  label: string;
+  url: string;
+  badge?: string;
+}
+
+export interface LandingPageRecord {
+  id: string;
+  workspaceId: string;
+  productId: string | null;
+  campaignId: string | null;
+  slug: string;
+  title: string;
+  subtitle: string;
+  heroImageUrl: string | null;
+  ctaLabel: string;
+  ctaUrl: string;
+  themeColor: string;
+  highlights: string[];
+  links: LandingPageLinkItem[];
+  viewsCount: number;
+  ctaClicksCount: number;
+  status: 'DRAFT' | 'PUBLISHED';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PostAnalyticsRecord {
+  id: string;
+  workspaceId: string;
+  postId: string;
+  channel: ChannelId;
+  externalPostId: string | null;
+  views: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  clicks: number;
+  sourceMode: 'oauth_live' | 'utm_tracked';
+  syncedAt: string;
 }

@@ -174,27 +174,60 @@ export async function POST(request: NextRequest) {
       extractTagContent(html, /<meta\s+property=["']og:site_name["']\s+content=["']([^"']+)["']/i) ||
       new URL(normalizedUrl).hostname.replace(/^www\./, '');
 
-    // Trích xuất 1-2 đoạn văn bản chính từ HTML nếu description quá ngắn
+    // Trích xuất đoạn văn, điểm nổi bật (<li>) và giá bán nếu có trên trang sản phẩm
     let bodySnippet = '';
-    if (finalDescription.length < 100) {
-      const pMatches = html.match(/<p[^>]*>([\s\S]*?)<\/p>/gi);
-      if (pMatches) {
-        const textSnippets = pMatches
-          .map((p) => p.replace(/<[^>]+>/g, '').trim())
-          .filter((t) => t.length > 50)
-          .slice(0, 3);
-        bodySnippet = textSnippets.join('\n\n');
+    const pMatches = html.match(/<p[^>]*>([\s\S]*?)<\/p>/gi);
+    if (pMatches) {
+      const textSnippets = pMatches
+        .map((p) => decodeHtmlEntities(p.replace(/<[^>]+>/g, '').trim()))
+        .filter((t) => t.length > 45 && !/^cookie|javascript|đăng nhập/i.test(t))
+        .slice(0, 3);
+      bodySnippet = textSnippets.join('\n\n');
+    }
+
+    const liMatches = html.match(/<li[^>]*>([\s\S]*?)<\/li>/gi) ?? [];
+    const highlights = Array.from(
+      new Set(
+        liMatches
+          .map((li) => decodeHtmlEntities(li.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()))
+          .filter((t) => t.length >= 12 && t.length <= 140 && !/trang chủ|liên hệ|chính sách|giỏ hàng/i.test(t))
+      )
+    ).slice(0, 6);
+
+    const priceMeta =
+      extractTagContent(html, /<meta\s+property=["'](?:product:price:amount|og:price:amount)["']\s+content=["']([^"']+)["']/i) ||
+      null;
+    const bodyTextForPrice = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ');
+    const vndMatch = bodyTextForPrice.match(/\b(\d{1,3}(?:[.,]\d{3})+|\d{4,8})\s*(?:đ|vnđ|vnd)\b/i);
+    const detectedPrice = priceMeta
+      ? `${priceMeta}đ`
+      : vndMatch
+        ? `${vndMatch[1]}đ`
+        : null;
+
+    const imgCandidates = new Set<string>();
+    if (resolvedImage) imgCandidates.add(resolvedImage);
+    const imgTags = html.match(/<img\s+[^>]*src=["']([^"']+)["'][^>]*>/gi) ?? [];
+    for (const tag of imgTags) {
+      const m = tag.match(/src=["']([^"']+)["']/i);
+      if (m?.[1] && !/logo|icon|avatar|sprite|svg|1x1/i.test(m[1])) {
+        const abs = resolveUrl(normalizedUrl, m[1]);
+        if (/^https?:\/\//i.test(abs)) {
+          imgCandidates.add(abs);
+          if (imgCandidates.size >= 6) break;
+        }
       }
     }
+    const mediaUrls = Array.from(imgCandidates);
 
     const suggestedCaption = [
       finalDescription || bodySnippet || finalTitle,
-      `\n🔗 Nguồn tham khảo: ${normalizedUrl}`,
+      detectedPrice ? `Giá tham khảo: ${detectedPrice}` : '',
+      highlights.length > 0 ? highlights.slice(0, 3).map((h) => `• ${h}`).join('\n') : '',
+      `\nNguồn tham khảo: ${normalizedUrl}`,
     ]
       .filter(Boolean)
       .join('\n');
-
-    const mediaUrls: string[] = resolvedImage ? [resolvedImage] : [];
 
     return NextResponse.json({
       ok: true,
@@ -203,6 +236,8 @@ export async function POST(request: NextRequest) {
         siteName,
         title: finalTitle,
         description: finalDescription || bodySnippet,
+        detectedPrice,
+        highlights,
         suggestedCaption,
         mediaUrls,
         ogImage: resolvedImage,

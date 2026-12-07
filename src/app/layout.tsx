@@ -3,9 +3,9 @@ import PageAgentCopilot from '@/components/page-agent/PageAgentCopilot';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Đăng Bài Đa Kênh 3D — Không Gian Vận Hành & Xuất Bản Nội Dung',
+  title: 'Đăng Bài Đa Kênh — Nền Tảng PR, Marketing, Review & Xuất Bản Đa Kênh',
   description:
-    'Trải nghiệm không gian làm việc 3D với 5 phòng chức năng và 8 nhân vật thực thi nhiệm vụ soạn thảo AI 3 lớp, hẹn lịch và phát sóng đồng bộ 6 kênh.',
+    'Soạn bài PR, Review sản phẩm, A/B Hook, hẹn lịch tháng trực quan, gắn Link UTM/Trang đích và đo hiệu quả đa kênh.',
 };
 
 export default function RootLayout({

@@ -166,6 +166,28 @@ export const ROOM_3D_MAP: Record<AppSection, Room3DDefinition> = {
     cameraPos: [-10.8, 6.2, 14.2],
     lookAt: [-6.8, 1.3, 5.8],
   },
+  products: {
+    id: 'products',
+    name: 'Sản Phẩm & Chiến Dịch',
+    shortName: 'Sản Phẩm',
+    realLifeRole: 'Kho sản phẩm, góc review, trang đích & link UTM',
+    accentHex: '#4f46e5',
+    center: [-9.2, 0, -5.2],
+    size: [11.5, 8.6],
+    cameraPos: [-14.2, 9.2, 4.6],
+    lookAt: [-9.2, 1.1, -5.2],
+  },
+  analytics: {
+    id: 'analytics',
+    name: 'Hiệu Quả & Chỉ Số',
+    shortName: 'Hiệu Quả',
+    realLifeRole: 'Theo dõi lượt click UTM và chỉ số OAuth thực tế',
+    accentHex: '#0284c7',
+    center: [-9.2, 0, 5.2],
+    size: [11.5, 8.6],
+    cameraPos: [-14.2, 9.8, 15.2],
+    lookAt: [-9.2, 1.0, 5.2],
+  },
 };
 
 export const ROOM_3D_LIST: Room3DDefinition[] = [

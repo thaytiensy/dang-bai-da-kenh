@@ -26,6 +26,7 @@ import type {
   ChannelId,
   ChannelValidationResult,
   ChannelVariant,
+  ContentFrameworkId,
   CropMode,
   MediaAsset,
   PolicyMode,
@@ -33,6 +34,9 @@ import type {
   ToneId,
   Workspace,
 } from '@/types/saas';
+import type { AbHookOption } from '@/types/omni';
+import type { CampaignRecord, ProductRecord } from '@/core/types/backend';
+import { CONTENT_FRAMEWORKS } from '@/core/ai/content-config';
 import { GOLDEN_HOURS_UTC7, PLAN_SPECS } from '@/lib/constants/saas-specs';
 import { CHANNEL_META, CROP_MODE_LABELS, TONE_LABELS } from '@/utils/channelRules';
 import { PLAN_LABELS } from '@/utils/labels';
@@ -44,7 +48,14 @@ interface StudioEditorPaneProps {
   cta: string;
   policyMode: PolicyMode;
   tone: ToneId;
+  contentFramework: ContentFrameworkId;
+  abHooks: AbHookOption[];
+  products: ProductRecord[];
+  campaigns: CampaignRecord[];
+  selectedProductId: string | null;
+  selectedCampaignId: string | null;
   media: MediaAsset | null;
+  mediaItems: MediaAsset[];
   activeChannel: ChannelId;
   variants: Record<ChannelId, ChannelVariant>;
   masterViolations: PolicyViolation[];
@@ -58,13 +69,20 @@ interface StudioEditorPaneProps {
   onChangeCta: (v: string) => void;
   onChangePolicyMode: (mode: PolicyMode) => void;
   onChangeTone: (tone: ToneId) => void;
+  onChangeFramework: (fw: ContentFrameworkId) => void;
+  onSelectProduct: (productId: string | null) => void;
+  onSelectCampaign: (campaignId: string | null) => void;
   onSelectMedia: (media: MediaAsset | null) => void;
+  onRemoveMediaAt?: (index: number) => void;
+  onMoveMedia?: (index: number, direction: -1 | 1) => void;
+  onUploadLocalFiles?: (files: FileList) => void;
   onUploadLocalFile?: (file: File) => void;
   onUpdateMediaSettings: (patch: Partial<MediaAsset>) => void;
   onUpdateVariant: (channel: ChannelId, patch: Partial<ChannelVariant>) => void;
   onGenerateAiVariants: () => void;
   onFixSingleViolation: (term: string, replacement: string) => void;
   onFixAllViolations: () => void;
+  onCreateQuickUtm?: (destUrl: string, channel: ChannelId) => Promise<void>;
   onDownloadQuickPack: () => void;
   onScheduleGoldenHour: (dateStr: string, timeStr: string) => void;
   onPublishSandboxNow: () => void;
@@ -77,7 +95,14 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
   cta,
   policyMode,
   tone,
+  contentFramework,
+  abHooks,
+  products,
+  campaigns,
+  selectedProductId,
+  selectedCampaignId,
   media,
+  mediaItems,
   activeChannel,
   variants,
   masterViolations,
@@ -91,21 +116,31 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
   onChangeCta,
   onChangePolicyMode,
   onChangeTone,
+  onChangeFramework,
+  onSelectProduct,
+  onSelectCampaign,
   onSelectMedia,
+  onRemoveMediaAt,
+  onMoveMedia,
+  onUploadLocalFiles,
   onUploadLocalFile,
   onUpdateMediaSettings,
   onUpdateVariant,
   onGenerateAiVariants,
   onFixSingleViolation,
   onFixAllViolations,
+  onCreateQuickUtm,
   onDownloadQuickPack,
   onScheduleGoldenHour,
   onPublishSandboxNow,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
-  const [scheduleDate, setScheduleDate] = useState('2026-11-27');
+  const [scheduleDate, setScheduleDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [scheduleTime, setScheduleTime] = useState("19:30");
+  const [utmPanelOpen, setUtmPanelOpen] = useState(false);
+  const [utmUrlInput, setUtmUrlInput] = useState('');
+  const [utmCreating, setUtmCreating] = useState(false);
   const [showIngestModal, setShowIngestModal] = useState(false);
   const [ingestUrl, setIngestUrl] = useState("");
   const [ingesting, setIngesting] = useState(false);
@@ -189,6 +224,13 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
 
   const handleFileUpload = (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    if (onUploadLocalFiles) {
+      onUploadLocalFiles(files);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      return;
+    }
     const file = files[0];
     if (onUploadLocalFile) {
       onUploadLocalFile(file);
@@ -265,6 +307,46 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
         </div>
 
         <div className="space-y-3">
+          {/* Chọn nhanh Sản phẩm & Chiến dịch từ Kho */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Sản phẩm từ Kho ({products.length})
+              </label>
+              <select
+                disabled={isViewer}
+                value={selectedProductId ?? ''}
+                onChange={(e) => onSelectProduct(e.target.value || null)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+              >
+                <option value="">-- Không gắn sản phẩm --</option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Chiến dịch Marketing ({campaigns.length})
+              </label>
+              <select
+                disabled={isViewer}
+                value={selectedCampaignId ?? ''}
+                onChange={(e) => onSelectCampaign(e.target.value || null)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+              >
+                <option value="">-- Không gắn chiến dịch --</option>
+                {campaigns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <div>
             <label htmlFor="master-title" className="block text-xs font-semibold text-slate-700 mb-1">
               Tiêu đề / Câu mở đầu chính (chuẩn 60–120 ký tự)
@@ -279,6 +361,28 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:bg-slate-50"
             />
           </div>
+
+          {abHooks.length > 0 && (
+            <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-2.5 space-y-1.5">
+              <p className="text-[11px] font-bold text-indigo-900">
+                Gợi ý 3 Hook A/B/C (bấm để chọn làm tiêu đề mở bài):
+              </p>
+              <div className="space-y-1">
+                {abHooks.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    disabled={isViewer}
+                    onClick={() => onChangeMasterTitle(h.hookText)}
+                    className="w-full text-left rounded-lg border border-white bg-white/90 hover:border-indigo-300 px-2.5 py-1.5 text-[11px] transition cursor-pointer"
+                  >
+                    <span className="font-bold text-indigo-700 mr-1.5">[{h.angle}]</span>
+                    <span className="text-slate-800">{h.hookText}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div>
             <label htmlFor="master-body" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -296,9 +400,21 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
           </div>
 
           <div>
-            <label htmlFor="master-cta" className="block text-xs font-semibold text-slate-700 mb-1">
-              Lời kêu gọi hành động
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="master-cta" className="block text-xs font-semibold text-slate-700">
+                Lời kêu gọi hành động
+              </label>
+              {onCreateQuickUtm && !isViewer && (
+                <button
+                  type="button"
+                  onClick={() => setUtmPanelOpen((o) => !o)}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  <LinkIcon className="w-3 h-3" />
+                  <span>Tạo & gắn Link UTM</span>
+                </button>
+              )}
+            </div>
             <input
               id="master-cta"
               type="text"
@@ -308,7 +424,67 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
               placeholder="Ví dụ: Nhấn vào giỏ hàng bên dưới để xem ưu đãi hôm nay"
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:bg-slate-50"
             />
+            {utmPanelOpen && onCreateQuickUtm && (
+              <div className="mt-2 flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2">
+                <input
+                  type="url"
+                  value={utmUrlInput}
+                  onChange={(e) => setUtmUrlInput(e.target.value)}
+                  placeholder="Dán link sản phẩm / Trang đích (https://...)"
+                  className="flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={utmCreating || !utmUrlInput.trim()}
+                  onClick={async () => {
+                    setUtmCreating(true);
+                    try {
+                      await onCreateQuickUtm(utmUrlInput.trim(), activeChannel);
+                      setUtmPanelOpen(false);
+                      setUtmUrlInput('');
+                    } finally {
+                      setUtmCreating(false);
+                    }
+                  }}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {utmCreating ? 'Đang tạo...' : `Gắn UTM (${activeMeta.shortLabel})`}
+                </button>
+              </div>
+            )}
           </div>
+        </div>
+
+        {/* Khung bài chuyên sâu PR / Review / So sánh / Kịch bản Video */}
+        <div className="space-y-2">
+          <span className="block text-xs font-semibold text-slate-700">
+            Khung cấu trúc bài viết (PR · Review · Video)
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {(Object.keys(CONTENT_FRAMEWORKS) as ContentFrameworkId[]).map((fwId) => {
+              const spec = CONTENT_FRAMEWORKS[fwId];
+              const selected = contentFramework === fwId;
+              return (
+                <button
+                  key={fwId}
+                  type="button"
+                  disabled={isViewer}
+                  onClick={() => onChangeFramework(fwId)}
+                  title={spec.shortDesc}
+                  className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    selected
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {spec.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            {CONTENT_FRAMEWORKS[contentFramework].shortDesc}
+          </p>
         </div>
 
         {/* 5 Giọng văn thuần Việt */}
@@ -476,6 +652,7 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
           <input
             ref={fileInputRef}
             type="file"
+            multiple
             accept="image/*,video/*"
             className="hidden"
             onChange={(e) => handleFileUpload(e.target.files)}
@@ -491,9 +668,82 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
             ) : (
               <Upload className="w-3.5 h-3.5" />
             )}
-            <span>{mediaUploading ? 'Đang xử lý tệp...' : 'Tải tệp lên'}</span>
+            <span>{mediaUploading ? 'Đang xử lý tệp...' : 'Tải ảnh / Album / Video'}</span>
           </button>
         </div>
+
+        {mediaItems.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {mediaItems.map((item, idx) => {
+              const isPrimary = media?.id === item.id;
+              return (
+                <div
+                  key={`${item.id}-${idx}`}
+                  className={`relative group rounded-xl border p-1.5 bg-white flex items-center gap-2 ${
+                    isPrimary ? 'border-indigo-600 ring-1 ring-indigo-600' : 'border-slate-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectMedia(item)}
+                    className="flex items-center gap-2 text-left cursor-pointer"
+                  >
+                    {item.kind === 'image' ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={item.previewUrl || item.url}
+                        alt={item.name}
+                        className="w-10 h-10 rounded-lg object-cover bg-slate-100"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-slate-900 text-white text-[9px] font-bold flex items-center justify-center">
+                        VIDEO
+                      </div>
+                    )}
+                    <div className="max-w-[110px]">
+                      <p className="truncate text-[11px] font-bold text-slate-800">
+                        #{idx + 1} {item.name}
+                      </p>
+                      <p className="text-[10px] text-slate-500">{item.aspectLabel}</p>
+                    </div>
+                  </button>
+                  {!isViewer && onMoveMedia && mediaItems.length > 1 && (
+                    <div className="flex flex-col gap-0.5">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => onMoveMedia(idx, -1)}
+                        className="text-[10px] px-1 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
+                        title="Đẩy lên trước"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === mediaItems.length - 1}
+                        onClick={() => onMoveMedia(idx, 1)}
+                        className="text-[10px] px-1 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
+                        title="Đẩy xuống sau"
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  )}
+                  {!isViewer && onRemoveMediaAt && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveMediaAt(idx)}
+                      className="rounded-full p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                      title="Xóa tệp này"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {media ? (
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
@@ -774,19 +1024,29 @@ export const StudioEditorPane: React.FC<StudioEditorPaneProps> = ({
           </button>
         </div>
 
-        {/* Bộ chọn Khung Giờ Vàng Việt Nam */}
+        {/* Bộ chọn Ngày & Giờ đăng tự do + Gợi ý Khung Giờ Vàng Việt Nam */}
         {scheduleOpen && !scheduleLocked && (
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold text-indigo-950">
-                Chọn Khung Giờ Vàng Việt Nam
+                Chọn Ngày & Giờ đăng (tự do hoặc Khung giờ vàng)
               </p>
-              <input
-                type="date"
-                value={scheduleDate}
-                onChange={(e) => setScheduleDate(e.target.value)}
-                className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="date"
+                  aria-label="Chọn ngày đăng"
+                  value={scheduleDate}
+                  onChange={(e) => setScheduleDate(e.target.value)}
+                  className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+                />
+                <input
+                  type="time"
+                  aria-label="Chọn giờ đăng tự do"
+                  value={scheduleTime}
+                  onChange={(e) => setScheduleTime(e.target.value)}
+                  className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+                />
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {GOLDEN_HOURS_UTC7.map((slot) => (

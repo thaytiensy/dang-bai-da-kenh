@@ -27,6 +27,7 @@ import type {
   Workspace as ApiWorkspace,
   WorkspaceMember as ApiWorkspaceMember,
 } from '@/types/omni';
+import type { CampaignRecord, ProductRecord } from '@/core/types/backend';
 import type { QuickPostPackOutput } from '@/core/export/quick-post-pack';
 import { PLAN_SPECS } from '@/lib/constants/saas-specs';
 import { CHANNEL_META } from '@/utils/channelRules';
@@ -38,6 +39,11 @@ import {
   type StudioDraftPayload,
   type StudioExternalCommand,
 } from '@/components/ui/studio/ContentStudioView';
+import {
+  ProductsCampaignsView,
+  type ProductToStudioDraft,
+} from '@/components/ui/products/ProductsCampaignsView';
+import { AnalyticsView } from '@/components/ui/analytics/AnalyticsView';
 import { CalendarView } from '@/components/ui/calendar/CalendarView';
 import { ChannelsView } from '@/components/ui/channels/ChannelsView';
 import { LogsView } from '@/components/ui/logs/LogsView';
@@ -255,10 +261,12 @@ function mapUiWorkspace(
       shopName: ws.brandName || ws.name,
       handle: bm.handle ?? `@${ws.slug.slice(0, 20)}`,
       niche: bm.niche ?? 'Thương mại điện tử và đa kênh',
+      websiteOrShopUrl: bm.websiteOrShopUrl,
       watermarkText: bm.watermarkText ?? `@${ws.slug.slice(0, 20)}`,
       watermarkPosition: bm.watermarkPosition ?? 'bottom-right',
       coverThemeColor: bm.coverThemeColor ?? '#4f46e5',
       defaultHashtags: bm.defaultHashtags ?? ['#DangBaiDaKenh'],
+      forbiddenTerms: bm.forbiddenTerms ?? [],
       tiktokShopProductTitle:
         bm.tiktokShopProductTitle ?? `Sản phẩm nổi bật ${ws.brandName || ws.name}`,
       tiktokShopPriceVnd: bm.tiktokShopPriceVnd ?? 249000,
@@ -398,6 +406,10 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
     });
   }, []);
   const [posts, setPosts] = useState<MasterPost[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
+  const [pendingProductDraft, setPendingProductDraft] =
+    useState<ProductToStudioDraft | null>(null);
   const [jobs, setJobs] = useState<PublishJob[]>([]);
   const [logs, setLogs] = useState<PublishLog[]>([]);
   const [drawerJobId, setDrawerJobId] = useState<string | null>(null);
@@ -443,7 +455,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
       const wsList = (meJson.data.workspaces as ApiWorkspace[]) ?? [ws];
 
       const wsHeaders = { 'x-workspace-id': ws.id };
-      const [accRes, memRes, postsRes, jobsRes, logsRes] = await Promise.all([
+      const [accRes, memRes, postsRes, jobsRes, logsRes, prodRes, campRes] = await Promise.all([
         fetch('/api/v1/accounts', { headers: wsHeaders, credentials: 'include', cache: 'no-store' }),
         fetch(`/api/v1/workspaces/${ws.id}/members`, {
           headers: wsHeaders,
@@ -453,15 +465,20 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         fetch('/api/v1/posts', { headers: wsHeaders, credentials: 'include', cache: 'no-store' }),
         fetch('/api/v1/jobs', { headers: wsHeaders, credentials: 'include', cache: 'no-store' }),
         fetch('/api/v1/logs', { headers: wsHeaders, credentials: 'include', cache: 'no-store' }),
+        fetch('/api/v1/products', { headers: wsHeaders, credentials: 'include', cache: 'no-store' }),
+        fetch('/api/v1/campaigns', { headers: wsHeaders, credentials: 'include', cache: 'no-store' }),
       ]);
 
-      const [accJson, memJson, postsJson, jobsJson, logsJson] = await Promise.all([
-        accRes.json(),
-        memRes.json(),
-        postsRes.json(),
-        jobsRes.json(),
-        logsRes.json(),
-      ]);
+      const [accJson, memJson, postsJson, jobsJson, logsJson, prodJson, campJson] =
+        await Promise.all([
+          accRes.json(),
+          memRes.json(),
+          postsRes.json(),
+          jobsRes.json(),
+          logsRes.json(),
+          prodRes.json(),
+          campRes.json(),
+        ]);
 
       setUser({
         id: apiUser.id,
@@ -479,6 +496,8 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
       setPosts((postsJson?.data?.posts as MasterPost[]) ?? []);
       setJobs((jobsJson?.data?.jobs as PublishJob[]) ?? []);
       setLogs((logsJson?.data?.logs as PublishLog[]) ?? []);
+      setProducts((prodJson?.data?.products as ProductRecord[]) ?? []);
+      setCampaigns((campJson?.data?.campaigns as CampaignRecord[]) ?? []);
     },
     [router]
   );
@@ -534,6 +553,11 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
   useEffect(() => {
     if (section !== 'studio') return;
     try {
+      const rawDraft = window.sessionStorage.getItem('dang_bai_pending_product_draft_v1');
+      if (rawDraft) {
+        window.sessionStorage.removeItem('dang_bai_pending_product_draft_v1');
+        setPendingProductDraft(JSON.parse(rawDraft) as ProductToStudioDraft);
+      }
       const raw = window.sessionStorage.getItem('dang_bai_pending_studio_intent_v3');
       if (!raw) return;
       window.sessionStorage.removeItem('dang_bai_pending_studio_intent_v3');
@@ -565,11 +589,15 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
       const enabledChannels = ALL_CHANNELS.filter((ch) => payload.variants[ch].enabled);
       const channels = enabledChannels.length ? enabledChannels : (['facebook', 'tiktok'] as UiChannelId[]);
 
-      const safeMediaUrls =
-        payload.media?.url && /^https?:\/\//i.test(payload.media.url)
-          ? [payload.media.url]
+      const mediaList = payload.mediaItems?.length
+        ? payload.mediaItems
+        : payload.media
+          ? [payload.media]
           : [];
-      const mediaAssetIds = payload.media?.id ? [payload.media.id] : [];
+      const safeMediaUrls = mediaList
+        .map((m) => m.url)
+        .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)));
+      const mediaAssetIds = mediaList.map((m) => m.id).filter(Boolean);
 
       const isExistingServerPost = Boolean(
         payload.postId &&
@@ -586,6 +614,9 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
           body: JSON.stringify({
             title: payload.title.trim() || 'Bài đăng đa kênh mới',
             sourceContent: `${payload.sourceContent.trim()}\n\n${payload.cta.trim()}`.trim(),
+            productId: payload.productId ?? null,
+            campaignId: payload.campaignId ?? null,
+            contentFramework: payload.contentFramework ?? 'social_promo',
             tone: payload.tone,
             policyMode: payload.policyMode,
             mediaAssetIds,
@@ -1252,6 +1283,8 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
           channels: enabledChannels.length ? enabledChannels : ALL_CHANNELS,
           tone: payload.tone,
           policyMode: payload.policyMode,
+          contentFramework: payload.contentFramework ?? 'social_promo',
+          productId: payload.productId ?? null,
         }),
       });
       const json = await res.json();
@@ -1305,12 +1338,17 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
 
   const handleAttachMediaToPost = async (
     payload: StudioDraftPayload,
-    uploadedMedia: NonNullable<StudioDraftPayload['media']>
+    uploadedMedia: NonNullable<StudioDraftPayload['media']>,
+    allMediaItems?: NonNullable<StudioDraftPayload['media']>[]
   ): Promise<string | null> => {
     if (!activeWorkspaceApi) return null;
     const wsId = activeWorkspaceApi.id;
-    const safeUrl = /^https?:\/\//i.test(uploadedMedia.url) ? uploadedMedia.url : null;
-    if (!safeUrl) return payload.postId;
+    const list = allMediaItems?.length ? allMediaItems : [uploadedMedia];
+    const safeUrls = list
+      .map((m) => m.url)
+      .filter((u) => /^https?:\/\//i.test(u));
+    const assetIds = list.map((m) => m.id).filter(Boolean);
+    if (safeUrls.length === 0) return payload.postId;
 
     try {
       const isExistingServerPost = Boolean(
@@ -1327,6 +1365,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
           sourceContent:
             payload.sourceContent.trim() || 'Nội dung đang soạn thảo kèm tệp phương tiện.',
           media: uploadedMedia,
+          mediaItems: list,
         });
         return created.id;
       }
@@ -1336,8 +1375,8 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         headers: { 'Content-Type': 'application/json', 'x-workspace-id': wsId },
         credentials: 'include',
         body: JSON.stringify({
-          mediaAssetIds: [uploadedMedia.id],
-          mediaUrls: [safeUrl],
+          mediaAssetIds: assetIds,
+          mediaUrls: safeUrls,
         }),
       });
       const patchJson = await patchRes.json();
@@ -1466,12 +1505,39 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
     }
   };
 
+  const handleSaveBrandKit = async (patch: {
+    brandName: string;
+    niche: string;
+    websiteOrShopUrl: string;
+    watermarkText: string;
+    defaultHashtags: string[];
+    forbiddenTerms: string[];
+  }) => {
+    if (!activeWorkspaceApi) return;
+    const res = await fetch(`/api/v1/workspaces/${activeWorkspaceApi.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-workspace-id': activeWorkspaceApi.id,
+      },
+      credentials: 'include',
+      body: JSON.stringify(patch),
+    });
+    const json = await res.json();
+    if (!res.ok || !json?.ok) {
+      showToast(json?.error?.message || 'Không thể lưu Hồ sơ Thương hiệu.', 'error');
+      return;
+    }
+    await loadWorkspaceBundle(activeWorkspaceApi.id);
+    showToast('Đã lưu Hồ sơ Thương hiệu & Từ cấm riêng.', 'success');
+  };
+
   if (loading || !user || !activeWorkspace) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white">
-        <div className="flex items-center gap-2.5 rounded-2xl border border-white/20 bg-slate-900/90 px-5 py-3.5 shadow-2xl">
-          <Loader2 className="w-5 h-5 animate-spin text-sky-400" />
-          <span className="text-sm font-semibold">Đang khởi tạo không gian 3D...</span>
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-900">
+        <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-lg">
+          <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
+          <span className="text-sm font-semibold">Đang tải không gian làm việc...</span>
         </div>
       </div>
     );
@@ -1488,7 +1554,6 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
         sceneEvent={sceneEvent}
         selectedCharId={selectedCharId}
         onSelectCharId={setSelectedCharId}
-        onWorldAction={handleWorldAction}
         onSelectSection={(sec) => router.push(SECTION_TO_ROUTE[sec])}
         onSelectWorkspace={(wsId) => {
           setSelectedPostId(undefined);
@@ -1503,6 +1568,10 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
           <ContentStudioView
             workspace={activeWorkspace}
             posts={posts}
+            products={products}
+            campaigns={campaigns}
+            pendingProductDraft={pendingProductDraft}
+            onClearPendingProductDraft={() => setPendingProductDraft(null)}
             activePost={activeStudioPost}
             selectedPostId={selectedPostId}
             externalCommand={studioCommand}
@@ -1514,6 +1583,32 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
             onSchedulePost={handleSchedulePost}
             onPublishNow={handlePublishNow}
             onFetchQuickPack={handleFetchQuickPack}
+            onToast={showToast}
+          />
+        )}
+
+        {section === 'products' && (
+          <ProductsCampaignsView
+            workspace={activeWorkspace}
+            onUseProductInStudio={(draft) => {
+              try {
+                window.sessionStorage.setItem(
+                  'dang_bai_pending_product_draft_v1',
+                  JSON.stringify(draft)
+                );
+              } catch {
+                // Bỏ qua
+              }
+              setPendingProductDraft(draft);
+              router.push(SECTION_TO_ROUTE.studio);
+            }}
+            onToast={showToast}
+          />
+        )}
+
+        {section === 'analytics' && (
+          <AnalyticsView
+            workspace={activeWorkspace}
             onToast={showToast}
           />
         )}
@@ -1541,6 +1636,7 @@ export const WorkspaceRuntimeShell: React.FC<WorkspaceRuntimeShellProps> = ({ se
             onConnectChannel={handleConnectChannel}
             onDisconnectChannel={handleDisconnectChannel}
             onRefreshSync={handleRefreshSync}
+            onSaveBrandKit={handleSaveBrandKit}
             onGoToBilling={() => router.push(SECTION_TO_ROUTE.billing)}
           />
         )}

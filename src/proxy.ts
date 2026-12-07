@@ -11,6 +11,7 @@ const PUBLIC_API_PATHS = new Set([
   '/api/v1/cron/publish',
   '/api/v1/webhook-inbound',
   '/api/v1/ingest-url',
+  '/api/v1/landing-pages/track',
 ]);
 
 export function proxy(request: NextRequest): NextResponse {

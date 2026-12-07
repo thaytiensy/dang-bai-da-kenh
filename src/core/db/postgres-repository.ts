@@ -4,17 +4,27 @@ import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 import type {
   AuthMode,
   BillingOrderRecord,
+  CampaignGoal,
+  CampaignRecord,
   ChannelId,
   ChannelVariant,
   ConnectedAccount,
+  ContentFrameworkId,
   CopilotSubscriptionRecord,
   CustomDestination,
   GeneratedAppRecord,
+  LandingPageLinkItem,
+  LandingPageRecord,
   PlanTier,
   Post,
+  PostAnalyticsRecord,
+  ProductRecord,
+  ProductReviewInsights,
   PublishJob,
   PublishJobStatus,
   PublishLog,
+  ShortLinkClickRecord,
+  ShortLinkRecord,
   Subscription,
   UsageCounter,
   User,
@@ -153,6 +163,10 @@ function mapPost(row: QueryResultRow): Post & {
     timezone: String(row.timezone),
     source: row.source ? String(row.source) : undefined,
     sourceUrl: row.source_url ? String(row.source_url) : undefined,
+    productId: row.product_id ? String(row.product_id) : null,
+    campaignId: row.campaign_id ? String(row.campaign_id) : null,
+    contentFramework: row.content_framework ? (String(row.content_framework) as ContentFrameworkId) : null,
+    abHooks: Array.isArray(row.ab_hooks) ? (row.ab_hooks as Post['abHooks']) : [],
     tone: row.tone ? String(row.tone) : undefined,
     policyMode: row.policy_mode ? String(row.policy_mode) : undefined,
     mediaAssetIds: Array.isArray(row.media_asset_ids) ? (row.media_asset_ids as string[]) : undefined,
@@ -687,11 +701,15 @@ export class PostgresRepository implements AppExtendedRepository {
       `INSERT INTO posts (
          id, workspace_id, created_by, approved_by, approved_at, rejection_reason,
          title, base_content, media_urls, status, scheduled_at, timezone,
-         source, source_url, tone, policy_mode, media_asset_ids, created_at, updated_at
+         source, source_url, tone, policy_mode, media_asset_ids,
+         product_id, campaign_id, content_framework, ab_hooks,
+         created_at, updated_at
        ) VALUES (
          $1, $2, $3, $4, $5::timestamptz, $6,
          $7, $8, $9::jsonb, $10, $11::timestamptz, $12,
-         $13, $14, $15, $16, $17::jsonb, $18::timestamptz, $19::timestamptz
+         $13, $14, $15, $16, $17::jsonb,
+         $18, $19, $20, $21::jsonb,
+         $22::timestamptz, $23::timestamptz
        )
        RETURNING *`,
       [
@@ -712,6 +730,10 @@ export class PostgresRepository implements AppExtendedRepository {
         ext.tone ?? null,
         ext.policyMode ?? null,
         JSON.stringify(ext.mediaAssetIds ?? []),
+        post.productId ?? null,
+        post.campaignId ?? null,
+        post.contentFramework ?? null,
+        JSON.stringify(post.abHooks ?? []),
         post.createdAt,
         post.updatedAt,
       ]
@@ -757,6 +779,10 @@ export class PostgresRepository implements AppExtendedRepository {
     if (ext.tone !== undefined) push('tone', ext.tone);
     if (ext.policyMode !== undefined) push('policy_mode', ext.policyMode);
     if (ext.mediaAssetIds !== undefined) push('media_asset_ids', JSON.stringify(ext.mediaAssetIds), '::jsonb');
+    if (patch.productId !== undefined) push('product_id', patch.productId);
+    if (patch.campaignId !== undefined) push('campaign_id', patch.campaignId);
+    if (patch.contentFramework !== undefined) push('content_framework', patch.contentFramework);
+    if (patch.abHooks !== undefined) push('ab_hooks', JSON.stringify(patch.abHooks), '::jsonb');
     push('updated_at', patch.updatedAt ?? new Date().toISOString(), '::timestamptz');
     vals.push(workspaceId, postId);
     const res = await this.query(
@@ -1315,4 +1341,531 @@ export class PostgresRepository implements AppExtendedRepository {
     );
     return (res.rowCount ?? 0) > 0;
   }
+
+  public async createProduct(product: ProductRecord): Promise<ProductRecord> {
+    const res = await this.query(
+      `INSERT INTO products (
+         id, workspace_id, name, slug, category, price_vnd, sale_price_vnd,
+         usp_points, target_audience, review_insights, destination_url, affiliate_url,
+         image_urls, status, created_at, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb,$11,$12,$13::jsonb,$14,$15::timestamptz,$16::timestamptz)
+       RETURNING *`,
+      [
+        product.id,
+        product.workspaceId,
+        product.name,
+        product.slug,
+        product.category,
+        product.priceVnd,
+        product.salePriceVnd,
+        JSON.stringify(product.uspPoints ?? []),
+        product.targetAudience,
+        JSON.stringify(product.reviewInsights ?? { pros: [], cons: [], buyerPersona: '' }),
+        product.destinationUrl,
+        product.affiliateUrl,
+        JSON.stringify(product.imageUrls ?? []),
+        product.status,
+        product.createdAt,
+        product.updatedAt,
+      ]
+    );
+    return mapProduct(res.rows[0]!);
+  }
+
+  public async listProducts(workspaceId: string): Promise<ProductRecord[]> {
+    const res = await this.query(
+      'SELECT * FROM products WHERE workspace_id = $1 ORDER BY created_at DESC',
+      [workspaceId]
+    );
+    return res.rows.map(mapProduct);
+  }
+
+  public async findProductById(workspaceId: string, id: string): Promise<ProductRecord | null> {
+    const res = await this.query(
+      'SELECT * FROM products WHERE workspace_id = $1 AND id = $2 LIMIT 1',
+      [workspaceId, id]
+    );
+    return res.rows[0] ? mapProduct(res.rows[0]) : null;
+  }
+
+  public async updateProduct(
+    workspaceId: string,
+    id: string,
+    patch: Partial<ProductRecord>
+  ): Promise<ProductRecord | null> {
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    const push = (col: string, val: unknown, cast = '') => {
+      vals.push(val);
+      sets.push(`${col} = $${vals.length}${cast}`);
+    };
+    if (patch.name !== undefined) push('name', patch.name);
+    if (patch.slug !== undefined) push('slug', patch.slug);
+    if (patch.category !== undefined) push('category', patch.category);
+    if (patch.priceVnd !== undefined) push('price_vnd', patch.priceVnd);
+    if (patch.salePriceVnd !== undefined) push('sale_price_vnd', patch.salePriceVnd);
+    if (patch.uspPoints !== undefined) push('usp_points', JSON.stringify(patch.uspPoints), '::jsonb');
+    if (patch.targetAudience !== undefined) push('target_audience', patch.targetAudience);
+    if (patch.reviewInsights !== undefined)
+      push('review_insights', JSON.stringify(patch.reviewInsights), '::jsonb');
+    if (patch.destinationUrl !== undefined) push('destination_url', patch.destinationUrl);
+    if (patch.affiliateUrl !== undefined) push('affiliate_url', patch.affiliateUrl);
+    if (patch.imageUrls !== undefined) push('image_urls', JSON.stringify(patch.imageUrls), '::jsonb');
+    if (patch.status !== undefined) push('status', patch.status);
+    push('updated_at', patch.updatedAt ?? new Date().toISOString(), '::timestamptz');
+    vals.push(workspaceId, id);
+    const res = await this.query(
+      `UPDATE products SET ${sets.join(', ')} WHERE workspace_id = $${vals.length - 1} AND id = $${vals.length} RETURNING *`,
+      vals
+    );
+    return res.rows[0] ? mapProduct(res.rows[0]) : null;
+  }
+
+  public async deleteProduct(workspaceId: string, id: string): Promise<boolean> {
+    const res = await this.query('DELETE FROM products WHERE workspace_id = $1 AND id = $2', [
+      workspaceId,
+      id,
+    ]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async createCampaign(campaign: CampaignRecord): Promise<CampaignRecord> {
+    const res = await this.query(
+      `INSERT INTO campaigns (
+         id, workspace_id, product_id, name, goal, utm_campaign, start_date, end_date, status, created_at, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz,$11::timestamptz)
+       RETURNING *`,
+      [
+        campaign.id,
+        campaign.workspaceId,
+        campaign.productId,
+        campaign.name,
+        campaign.goal,
+        campaign.utmCampaign,
+        campaign.startDate,
+        campaign.endDate,
+        campaign.status,
+        campaign.createdAt,
+        campaign.updatedAt,
+      ]
+    );
+    return mapCampaign(res.rows[0]!);
+  }
+
+  public async listCampaigns(workspaceId: string): Promise<CampaignRecord[]> {
+    const res = await this.query(
+      'SELECT * FROM campaigns WHERE workspace_id = $1 ORDER BY created_at DESC',
+      [workspaceId]
+    );
+    return res.rows.map(mapCampaign);
+  }
+
+  public async findCampaignById(workspaceId: string, id: string): Promise<CampaignRecord | null> {
+    const res = await this.query(
+      'SELECT * FROM campaigns WHERE workspace_id = $1 AND id = $2 LIMIT 1',
+      [workspaceId, id]
+    );
+    return res.rows[0] ? mapCampaign(res.rows[0]) : null;
+  }
+
+  public async updateCampaign(
+    workspaceId: string,
+    id: string,
+    patch: Partial<CampaignRecord>
+  ): Promise<CampaignRecord | null> {
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    const push = (col: string, val: unknown, cast = '') => {
+      vals.push(val);
+      sets.push(`${col} = $${vals.length}${cast}`);
+    };
+    if (patch.productId !== undefined) push('product_id', patch.productId);
+    if (patch.name !== undefined) push('name', patch.name);
+    if (patch.goal !== undefined) push('goal', patch.goal);
+    if (patch.utmCampaign !== undefined) push('utm_campaign', patch.utmCampaign);
+    if (patch.startDate !== undefined) push('start_date', patch.startDate);
+    if (patch.endDate !== undefined) push('end_date', patch.endDate);
+    if (patch.status !== undefined) push('status', patch.status);
+    push('updated_at', patch.updatedAt ?? new Date().toISOString(), '::timestamptz');
+    vals.push(workspaceId, id);
+    const res = await this.query(
+      `UPDATE campaigns SET ${sets.join(', ')} WHERE workspace_id = $${vals.length - 1} AND id = $${vals.length} RETURNING *`,
+      vals
+    );
+    return res.rows[0] ? mapCampaign(res.rows[0]) : null;
+  }
+
+  public async deleteCampaign(workspaceId: string, id: string): Promise<boolean> {
+    const res = await this.query('DELETE FROM campaigns WHERE workspace_id = $1 AND id = $2', [
+      workspaceId,
+      id,
+    ]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async createShortLink(link: ShortLinkRecord): Promise<ShortLinkRecord> {
+    const res = await this.query(
+      `INSERT INTO short_links (
+         id, workspace_id, campaign_id, product_id, post_id, code, title, channel,
+         destination_url, utm_source, utm_medium, utm_campaign, utm_content,
+         clicks_count, last_clicked_at, created_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::timestamptz,$16::timestamptz)
+       RETURNING *`,
+      [
+        link.id,
+        link.workspaceId,
+        link.campaignId,
+        link.productId,
+        link.postId,
+        link.code,
+        link.title,
+        link.channel,
+        link.destinationUrl,
+        link.utmSource,
+        link.utmMedium,
+        link.utmCampaign,
+        link.utmContent,
+        link.clicksCount,
+        link.lastClickedAt,
+        link.createdAt,
+      ]
+    );
+    return mapShortLink(res.rows[0]!);
+  }
+
+  public async listShortLinks(workspaceId: string): Promise<ShortLinkRecord[]> {
+    const res = await this.query(
+      'SELECT * FROM short_links WHERE workspace_id = $1 ORDER BY created_at DESC',
+      [workspaceId]
+    );
+    return res.rows.map(mapShortLink);
+  }
+
+  public async findShortLinkByCode(code: string): Promise<ShortLinkRecord | null> {
+    const res = await this.query('SELECT * FROM short_links WHERE code = $1 LIMIT 1', [code]);
+    return res.rows[0] ? mapShortLink(res.rows[0]) : null;
+  }
+
+  public async recordShortLinkClick(click: ShortLinkClickRecord): Promise<ShortLinkRecord | null> {
+    return this.runInTransaction(async () => {
+      await this.query(
+        `INSERT INTO short_link_clicks (id, short_link_id, workspace_id, channel, referrer, user_agent, clicked_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz)`,
+        [
+          click.id,
+          click.shortLinkId,
+          click.workspaceId,
+          click.channel,
+          click.referrer,
+          click.userAgent,
+          click.clickedAt,
+        ]
+      );
+      const res = await this.query(
+        `UPDATE short_links
+         SET clicks_count = clicks_count + 1, last_clicked_at = $2::timestamptz
+         WHERE id = $1
+         RETURNING *`,
+        [click.shortLinkId, click.clickedAt]
+      );
+      return res.rows[0] ? mapShortLink(res.rows[0]) : null;
+    });
+  }
+
+  public async listShortLinkClicks(
+    workspaceId: string,
+    shortLinkId?: string
+  ): Promise<ShortLinkClickRecord[]> {
+    const res = shortLinkId
+      ? await this.query(
+          'SELECT * FROM short_link_clicks WHERE workspace_id = $1 AND short_link_id = $2 ORDER BY clicked_at DESC LIMIT 200',
+          [workspaceId, shortLinkId]
+        )
+      : await this.query(
+          'SELECT * FROM short_link_clicks WHERE workspace_id = $1 ORDER BY clicked_at DESC LIMIT 200',
+          [workspaceId]
+        );
+    return res.rows.map(mapShortLinkClick);
+  }
+
+  public async deleteShortLink(workspaceId: string, id: string): Promise<boolean> {
+    const res = await this.query('DELETE FROM short_links WHERE workspace_id = $1 AND id = $2', [
+      workspaceId,
+      id,
+    ]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async createLandingPage(page: LandingPageRecord): Promise<LandingPageRecord> {
+    const res = await this.query(
+      `INSERT INTO landing_pages (
+         id, workspace_id, product_id, campaign_id, slug, title, subtitle, hero_image_url,
+         cta_label, cta_url, theme_color, highlights, links, views_count, cta_clicks_count,
+         status, created_at, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17::timestamptz,$18::timestamptz)
+       RETURNING *`,
+      [
+        page.id,
+        page.workspaceId,
+        page.productId,
+        page.campaignId,
+        page.slug,
+        page.title,
+        page.subtitle,
+        page.heroImageUrl,
+        page.ctaLabel,
+        page.ctaUrl,
+        page.themeColor,
+        JSON.stringify(page.highlights ?? []),
+        JSON.stringify(page.links ?? []),
+        page.viewsCount,
+        page.ctaClicksCount,
+        page.status,
+        page.createdAt,
+        page.updatedAt,
+      ]
+    );
+    return mapLandingPage(res.rows[0]!);
+  }
+
+  public async listLandingPages(workspaceId: string): Promise<LandingPageRecord[]> {
+    const res = await this.query(
+      'SELECT * FROM landing_pages WHERE workspace_id = $1 ORDER BY created_at DESC',
+      [workspaceId]
+    );
+    return res.rows.map(mapLandingPage);
+  }
+
+  public async findLandingPageById(
+    workspaceId: string,
+    id: string
+  ): Promise<LandingPageRecord | null> {
+    const res = await this.query(
+      'SELECT * FROM landing_pages WHERE workspace_id = $1 AND id = $2 LIMIT 1',
+      [workspaceId, id]
+    );
+    return res.rows[0] ? mapLandingPage(res.rows[0]) : null;
+  }
+
+  public async findLandingPageBySlug(slug: string): Promise<LandingPageRecord | null> {
+    const res = await this.query('SELECT * FROM landing_pages WHERE slug = $1 LIMIT 1', [slug]);
+    return res.rows[0] ? mapLandingPage(res.rows[0]) : null;
+  }
+
+  public async updateLandingPage(
+    workspaceId: string,
+    id: string,
+    patch: Partial<LandingPageRecord>
+  ): Promise<LandingPageRecord | null> {
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+    const push = (col: string, val: unknown, cast = '') => {
+      vals.push(val);
+      sets.push(`${col} = $${vals.length}${cast}`);
+    };
+    if (patch.productId !== undefined) push('product_id', patch.productId);
+    if (patch.campaignId !== undefined) push('campaign_id', patch.campaignId);
+    if (patch.slug !== undefined) push('slug', patch.slug);
+    if (patch.title !== undefined) push('title', patch.title);
+    if (patch.subtitle !== undefined) push('subtitle', patch.subtitle);
+    if (patch.heroImageUrl !== undefined) push('hero_image_url', patch.heroImageUrl);
+    if (patch.ctaLabel !== undefined) push('cta_label', patch.ctaLabel);
+    if (patch.ctaUrl !== undefined) push('cta_url', patch.ctaUrl);
+    if (patch.themeColor !== undefined) push('theme_color', patch.themeColor);
+    if (patch.highlights !== undefined) push('highlights', JSON.stringify(patch.highlights), '::jsonb');
+    if (patch.links !== undefined) push('links', JSON.stringify(patch.links), '::jsonb');
+    if (patch.status !== undefined) push('status', patch.status);
+    push('updated_at', patch.updatedAt ?? new Date().toISOString(), '::timestamptz');
+    vals.push(workspaceId, id);
+    const res = await this.query(
+      `UPDATE landing_pages SET ${sets.join(', ')} WHERE workspace_id = $${vals.length - 1} AND id = $${vals.length} RETURNING *`,
+      vals
+    );
+    return res.rows[0] ? mapLandingPage(res.rows[0]) : null;
+  }
+
+  public async incrementLandingPageCounter(
+    slug: string,
+    field: 'views' | 'ctaClicks'
+  ): Promise<void> {
+    const col = field === 'views' ? 'views_count' : 'cta_clicks_count';
+    await this.query(
+      `UPDATE landing_pages SET ${col} = ${col} + 1 WHERE slug = $1`,
+      [slug]
+    );
+  }
+
+  public async deleteLandingPage(workspaceId: string, id: string): Promise<boolean> {
+    const res = await this.query('DELETE FROM landing_pages WHERE workspace_id = $1 AND id = $2', [
+      workspaceId,
+      id,
+    ]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async upsertPostAnalytics(item: PostAnalyticsRecord): Promise<PostAnalyticsRecord> {
+    const res = await this.query(
+      `INSERT INTO post_analytics (
+         id, workspace_id, post_id, channel, external_post_id,
+         views, likes, comments, shares, clicks, source_mode, synced_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz)
+       ON CONFLICT (post_id, channel) DO UPDATE SET
+         external_post_id = EXCLUDED.external_post_id,
+         views = EXCLUDED.views,
+         likes = EXCLUDED.likes,
+         comments = EXCLUDED.comments,
+         shares = EXCLUDED.shares,
+         clicks = EXCLUDED.clicks,
+         source_mode = EXCLUDED.source_mode,
+         synced_at = EXCLUDED.synced_at
+       RETURNING *`,
+      [
+        item.id,
+        item.workspaceId,
+        item.postId,
+        item.channel,
+        item.externalPostId,
+        item.views,
+        item.likes,
+        item.comments,
+        item.shares,
+        item.clicks,
+        item.sourceMode,
+        item.syncedAt,
+      ]
+    );
+    return mapPostAnalytics(res.rows[0]!);
+  }
+
+  public async listPostAnalytics(
+    workspaceId: string,
+    postId?: string
+  ): Promise<PostAnalyticsRecord[]> {
+    const res = postId
+      ? await this.query(
+          'SELECT * FROM post_analytics WHERE workspace_id = $1 AND post_id = $2 ORDER BY synced_at DESC',
+          [workspaceId, postId]
+        )
+      : await this.query(
+          'SELECT * FROM post_analytics WHERE workspace_id = $1 ORDER BY synced_at DESC',
+          [workspaceId]
+        );
+    return res.rows.map(mapPostAnalytics);
+  }
+}
+
+function mapProduct(row: QueryResultRow): ProductRecord {
+  const insights = (row.review_insights ?? {}) as Partial<ProductReviewInsights>;
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    name: String(row.name),
+    slug: String(row.slug),
+    category: String(row.category ?? 'Sản phẩm'),
+    priceVnd: Number(row.price_vnd ?? 0),
+    salePriceVnd: row.sale_price_vnd === null || row.sale_price_vnd === undefined ? null : Number(row.sale_price_vnd),
+    uspPoints: Array.isArray(row.usp_points) ? (row.usp_points as string[]) : [],
+    targetAudience: String(row.target_audience ?? ''),
+    reviewInsights: {
+      pros: Array.isArray(insights.pros) ? insights.pros : [],
+      cons: Array.isArray(insights.cons) ? insights.cons : [],
+      buyerPersona: String(insights.buyerPersona ?? ''),
+      compareTarget: insights.compareTarget ? String(insights.compareTarget) : undefined,
+    },
+    destinationUrl: row.destination_url ? String(row.destination_url) : null,
+    affiliateUrl: row.affiliate_url ? String(row.affiliate_url) : null,
+    imageUrls: Array.isArray(row.image_urls) ? (row.image_urls as string[]) : [],
+    status: (row.status as ProductRecord['status']) ?? 'ACTIVE',
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapCampaign(row: QueryResultRow): CampaignRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    productId: row.product_id ? String(row.product_id) : null,
+    name: String(row.name),
+    goal: (row.goal as CampaignGoal) ?? 'review',
+    utmCampaign: String(row.utm_campaign),
+    startDate: row.start_date ? String(row.start_date) : null,
+    endDate: row.end_date ? String(row.end_date) : null,
+    status: (row.status as CampaignRecord['status']) ?? 'ACTIVE',
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapShortLink(row: QueryResultRow): ShortLinkRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    campaignId: row.campaign_id ? String(row.campaign_id) : null,
+    productId: row.product_id ? String(row.product_id) : null,
+    postId: row.post_id ? String(row.post_id) : null,
+    code: String(row.code),
+    title: String(row.title),
+    channel: row.channel ? (String(row.channel) as ChannelId) : null,
+    destinationUrl: String(row.destination_url),
+    utmSource: String(row.utm_source),
+    utmMedium: String(row.utm_medium),
+    utmCampaign: String(row.utm_campaign),
+    utmContent: row.utm_content ? String(row.utm_content) : null,
+    clicksCount: Number(row.clicks_count ?? 0),
+    lastClickedAt: toNullableIso(row.last_clicked_at),
+    createdAt: toIso(row.created_at),
+  };
+}
+
+function mapShortLinkClick(row: QueryResultRow): ShortLinkClickRecord {
+  return {
+    id: String(row.id),
+    shortLinkId: String(row.short_link_id),
+    workspaceId: String(row.workspace_id),
+    channel: row.channel ? (String(row.channel) as ChannelId) : null,
+    referrer: row.referrer ? String(row.referrer) : null,
+    userAgent: row.user_agent ? String(row.user_agent) : null,
+    clickedAt: toIso(row.clicked_at),
+  };
+}
+
+function mapLandingPage(row: QueryResultRow): LandingPageRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    productId: row.product_id ? String(row.product_id) : null,
+    campaignId: row.campaign_id ? String(row.campaign_id) : null,
+    slug: String(row.slug),
+    title: String(row.title),
+    subtitle: String(row.subtitle ?? ''),
+    heroImageUrl: row.hero_image_url ? String(row.hero_image_url) : null,
+    ctaLabel: String(row.cta_label),
+    ctaUrl: String(row.cta_url),
+    themeColor: String(row.theme_color ?? '#4f46e5'),
+    highlights: Array.isArray(row.highlights) ? (row.highlights as string[]) : [],
+    links: Array.isArray(row.links) ? (row.links as LandingPageLinkItem[]) : [],
+    viewsCount: Number(row.views_count ?? 0),
+    ctaClicksCount: Number(row.cta_clicks_count ?? 0),
+    status: (row.status as LandingPageRecord['status']) ?? 'PUBLISHED',
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapPostAnalytics(row: QueryResultRow): PostAnalyticsRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    postId: String(row.post_id),
+    channel: row.channel as ChannelId,
+    externalPostId: row.external_post_id ? String(row.external_post_id) : null,
+    views: Number(row.views ?? 0),
+    likes: Number(row.likes ?? 0),
+    comments: Number(row.comments ?? 0),
+    shares: Number(row.shares ?? 0),
+    clicks: Number(row.clicks ?? 0),
+    sourceMode: (row.source_mode as PostAnalyticsRecord['sourceMode']) ?? 'oauth_live',
+    syncedAt: toIso(row.synced_at),
+  };
 }

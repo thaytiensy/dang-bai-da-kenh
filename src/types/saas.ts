@@ -33,9 +33,18 @@ export type PostStatus =
   | 'PARTIAL_FAILED'
   | 'FAILED';
 
+export type ContentFrameworkId =
+  | 'social_promo'
+  | 'pr_article'
+  | 'product_review'
+  | 'comparison_ab'
+  | 'video_script_3s';
+
 export type AppSection =
   | 'studio'
+  | 'products'
   | 'calendar'
+  | 'analytics'
   | 'channels'
   | 'logs'
   | 'billing';
@@ -76,10 +85,12 @@ export interface WorkspaceBrandProfile {
   shopName: string;
   handle: string;
   niche: string;
+  websiteOrShopUrl?: string;
   watermarkText: string;
   watermarkPosition: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   coverThemeColor: string;
   defaultHashtags: string[];
+  forbiddenTerms?: string[];
   tiktokShopProductTitle: string;
   tiktokShopPriceVnd: number;
 }

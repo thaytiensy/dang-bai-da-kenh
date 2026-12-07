@@ -1,30 +1,22 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  ArrowUpRight,
+  BarChart3,
   CalendarDays,
   ChevronDown,
-  Compass,
   CreditCard,
-  Eye,
-  EyeOff,
   FileText,
   FlaskConical,
   Layers,
   LogOut,
   Menu,
-  Monitor,
-  Moon,
-  Pause,
+  Package,
   PenTool,
-  Play,
   PlugZap,
   Plus,
   Radio,
   Shield,
-  Sun,
-  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -38,26 +30,6 @@ import type {
 import { PLAN_SPECS } from '@/lib/constants/saas-specs';
 import { PLAN_LABELS, ROLE_LABELS } from '@/utils/labels';
 import { SECTION_TO_ROUTE } from '@/utils/routes';
-import {
-  Campus3DViewport,
-  type CameraViewMode,
-  type LightingMode,
-} from '@/components/three/Campus3DViewport';
-import { Studio2DCanvas } from '@/components/three/Studio2DCanvas';
-import {
-  RENDER_MODE_LABELS,
-  RENDER_MODE_STORAGE_KEY,
-  readRenderEnvironment,
-  resolveRenderMode,
-  type ResolvedRenderMode,
-  type StudioRenderMode,
-} from '@/components/three/renderPreferences';
-import {
-  ROOM_3D_MAP,
-  deriveWorldSimulationState,
-  type SceneActivityEvent,
-  type WorldActionCommand,
-} from '@/components/three/worldConfig';
 
 interface AppShellProps {
   user: UserAccount;
@@ -65,10 +37,10 @@ interface AppShellProps {
   activeWorkspace: Workspace;
   activeSection: AppSection;
   calendarJobs?: CalendarPostJob[];
-  sceneEvent?: SceneActivityEvent | null;
+  sceneEvent?: unknown;
   selectedCharId?: string | null;
   onSelectCharId?: (charId: string | null) => void;
-  onWorldAction?: (command: WorldActionCommand) => void;
+  onWorldAction?: (command: never) => void;
   onSelectSection: (section: AppSection) => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onCreateWorkspace: (name: string) => void;
@@ -88,13 +60,58 @@ const NAV_ITEMS: {
   id: AppSection;
   label: string;
   shortLabel: string;
+  subtitle: string;
   icon: React.FC<{ className?: string }>;
 }[] = [
-  { id: 'studio', label: 'Xưởng Nội Dung', shortLabel: 'Xưởng', icon: PenTool },
-  { id: 'calendar', label: 'Lịch Đăng Bài', shortLabel: 'Lịch', icon: CalendarDays },
-  { id: 'channels', label: 'Kết Nối Kênh', shortLabel: 'Kênh', icon: PlugZap },
-  { id: 'logs', label: 'Nhật Ký Đăng', shortLabel: 'Nhật ký', icon: FileText },
-  { id: 'billing', label: 'Đội Ngũ & Gói Cước', shortLabel: 'Gói', icon: CreditCard },
+  {
+    id: 'studio',
+    label: 'Xưởng Nội Dung',
+    shortLabel: 'Xưởng',
+    subtitle: 'Soạn bài PR/Review, A/B Hook & Tối ưu 6 kênh',
+    icon: PenTool,
+  },
+  {
+    id: 'products',
+    label: 'Sản Phẩm & Chiến Dịch',
+    shortLabel: 'Sản phẩm',
+    subtitle: 'Kho SP, Chiến dịch, Trang đích & Link UTM',
+    icon: Package,
+  },
+  {
+    id: 'calendar',
+    label: 'Lịch Đăng Bài',
+    shortLabel: 'Lịch',
+    subtitle: 'Lịch tháng trực quan & Hàng đợi đa kênh',
+    icon: CalendarDays,
+  },
+  {
+    id: 'analytics',
+    label: 'Hiệu Quả & Chỉ Số',
+    shortLabel: 'Hiệu quả',
+    subtitle: 'Click UTM, Trang đích & Đồng bộ OAuth thật',
+    icon: BarChart3,
+  },
+  {
+    id: 'channels',
+    label: 'Kết Nối Kênh',
+    shortLabel: 'Kênh',
+    subtitle: '6 Kênh MXH, Brand Kit & API nâng cao',
+    icon: PlugZap,
+  },
+  {
+    id: 'logs',
+    label: 'Nhật Ký Đăng',
+    shortLabel: 'Nhật ký',
+    subtitle: 'Theo dõi trạng thái & Thử lại kênh lỗi',
+    icon: FileText,
+  },
+  {
+    id: 'billing',
+    label: 'Đội Ngũ & Gói Cước',
+    shortLabel: 'Gói',
+    subtitle: 'Thành viên, Hạn mức & Gói dùng chung AI',
+    icon: CreditCard,
+  },
 ];
 
 function QuotaRow({
@@ -139,11 +156,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   workspaces,
   activeWorkspace,
   activeSection,
-  calendarJobs = [],
-  sceneEvent = null,
-  selectedCharId = null,
-  onSelectCharId,
-  onWorldAction,
   onSelectSection,
   onSelectWorkspace,
   onCreateWorkspace,
@@ -156,79 +168,11 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
 
-  // Điều khiển thế giới 3D & Chế độ hiển thị (Tự động / 3D Đầy đủ / 3D Tiết kiệm / Studio 2D)
-  const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>('room');
-  const [lightingMode, setLightingMode] = useState<LightingMode>('day');
-  const [motionPaused, setMotionPaused] = useState(false);
-  const [hudCollapsed, setHudCollapsed] = useState(false);
-  const [renderPreference, setRenderPreference] = useState<StudioRenderMode>('auto');
-  const [resolvedRenderMode, setResolvedRenderMode] =
-    useState<ResolvedRenderMode>('3d-high');
-  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(
-        RENDER_MODE_STORAGE_KEY
-      ) as StudioRenderMode | null;
-      if (
-        saved === 'auto' ||
-        saved === '3d-high' ||
-        saved === '3d-lite' ||
-        saved === '2d-classic'
-      ) {
-        setRenderPreference(saved);
-      }
-    } catch {
-      // Bỏ qua nếu localStorage bị khóa
-    }
-  }, []);
-
-  useEffect(() => {
-    const syncMode = () => {
-      const env = readRenderEnvironment();
-      const next = resolveRenderMode(renderPreference, env);
-      setResolvedRenderMode(next);
-      if (!env.webglSupported && renderPreference !== '2d-classic') {
-        setFallbackNotice(
-          'Trình duyệt hiện tại không bật WebGL nên đã tự động chuyển sang Studio 2D Kinh Điển.'
-        );
-      }
-    };
-    syncMode();
-    window.addEventListener('resize', syncMode);
-    return () => window.removeEventListener('resize', syncMode);
-  }, [renderPreference]);
-
-  const handleChangeRenderMode = (nextPref: StudioRenderMode) => {
-    setRenderPreference(nextPref);
-    setFallbackNotice(null);
-    try {
-      window.localStorage.setItem(RENDER_MODE_STORAGE_KEY, nextPref);
-    } catch {
-      // Bỏ qua
-    }
-  };
   const planSpec = PLAN_SPECS[activeWorkspace.plan];
   const isSandbox = activeWorkspace.environmentMode === 'SANDBOX';
   const canSwitchEnv =
     activeWorkspace.role === 'OWNER' || activeWorkspace.role === 'ADMIN';
-
-  const currentRoomDef = ROOM_3D_MAP[activeSection];
-  const simState = useMemo(
-    () =>
-      deriveWorldSimulationState({
-        activeSection,
-        workspace: activeWorkspace,
-        calendarJobs,
-        sceneEvent,
-      }),
-    [activeSection, activeWorkspace, calendarJobs, sceneEvent]
-  );
-  const activeRoomChars = useMemo(
-    () => simState.characters.filter((c) => c.roomId === activeSection),
-    [simState.characters, activeSection]
-  );
+  const currentNav = NAV_ITEMS.find((n) => n.id === activeSection) ?? NAV_ITEMS[0]!;
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -239,42 +183,41 @@ export const AppShell: React.FC<AppShellProps> = ({
     setSwitcherOpen(false);
   };
 
-  const handleRoomSelect = (sec: AppSection) => {
+  const handleNavSelect = (sec: AppSection) => {
     onSelectSection(sec);
-    setCameraViewMode('room');
     setMobileDrawerOpen(false);
   };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between p-3.5 gap-3.5">
-      <div className="space-y-3">
+    <div className="flex h-full flex-col justify-between p-4 gap-4">
+      <div className="space-y-4">
         {/* Thương hiệu */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-2xs">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
               <Layers className="w-4 h-4" />
             </div>
             <div>
-              <p className="text-sm font-bold tracking-tight text-slate-900 leading-none">
-                Xưởng Đăng Bài 3D
+              <p className="text-sm font-extrabold tracking-tight text-slate-900 leading-none">
+                Đăng Bài Đa Kênh
               </p>
-              <p className="text-[10px] font-medium text-slate-500 mt-0.5">
-                Không Gian Mô Phỏng Thực Tế
+              <p className="text-[11px] font-medium text-slate-500 mt-0.5">
+                PR · Marketing · Review SP
               </p>
             </div>
           </div>
-          <span className="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-            3D v2
+          <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+            v2
           </span>
         </div>
 
-        {/* Bộ chuyển đổi Cửa hàng / Không gian làm việc */}
+        {/* Bộ chuyển đổi Cửa hàng */}
         <div className="relative">
           <button
             type="button"
             onClick={() => setSwitcherOpen((o) => !o)}
             aria-expanded={switcherOpen}
-            className="w-full rounded-xl border border-slate-200/80 bg-white/80 p-2.5 text-left hover:bg-white transition cursor-pointer"
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-left hover:bg-white transition cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -327,9 +270,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                         <p className="truncate">{ws.name}</p>
                         <p className="text-[10px] text-slate-500">
                           {PLAN_LABELS[ws.plan]} ·{' '}
-                          {ws.environmentMode === 'SANDBOX'
-                            ? 'Thử nghiệm'
-                            : 'Thực tế'}
+                          {ws.environmentMode === 'SANDBOX' ? 'Thử nghiệm' : 'Thực tế'}
                         </p>
                       </div>
                       <span
@@ -355,8 +296,8 @@ export const AppShell: React.FC<AppShellProps> = ({
           )}
         </div>
 
-        {/* Điều hướng 5 phòng chức năng 3D */}
-        <nav className="space-y-1" aria-label="Điều hướng 5 phòng 3D">
+        {/* Điều hướng chính */}
+        <nav className="space-y-1" aria-label="Điều hướng chính">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
@@ -367,12 +308,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                 href={routePath}
                 onClick={(e) => {
                   e.preventDefault();
-                  handleRoomSelect(item.id);
+                  handleNavSelect(item.id);
                 }}
                 className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer ${
                   active
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -381,95 +322,48 @@ export const AppShell: React.FC<AppShellProps> = ({
             );
           })}
         </nav>
-
-        {/* Thẻ nhân vật đang làm việc trong phòng 3D hiện tại */}
-        <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/75 p-2.5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-900">
-              <Users className="w-3.5 h-3.5 text-indigo-600" />
-              Nhân sự trong phòng
-            </span>
-            <span className="rounded bg-white/80 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700">
-              Đang trực 3D
-            </span>
-          </div>
-          <div className="space-y-1.5">
-            {activeRoomChars.map((ch) => {
-              const isSelected = selectedCharId === ch.id;
-              return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectCharId?.(isSelected ? null : ch.id);
-                    setMobileDrawerOpen(false);
-                  }}
-                  className={`w-full text-left rounded-lg px-2.5 py-1.5 border text-[11px] transition cursor-pointer ${
-                    isSelected
-                      ? 'bg-white border-indigo-500 ring-2 ring-indigo-400/40 shadow-xs'
-                      : 'bg-white/85 border-white hover:border-indigo-300 hover:bg-white'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-bold text-slate-900">{ch.name}</span>
-                    <span className="text-[10px] font-medium text-indigo-600">
-                      {ch.roleTitle}
-                    </span>
-                  </div>
-                  <p className="text-[10.5px] text-slate-600 mt-0.5 leading-snug">
-                    {ch.statusText}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </div>
       </div>
 
-      {/* Hạn mức gói cước + Tài khoản */}
-      <div className="space-y-2.5">
-        <div className="rounded-xl border border-slate-200/80 bg-white/80 p-3 space-y-2">
+      {/* Chân thanh bên: Hạn mức gói dùng chung + Tài khoản */}
+      <div className="space-y-3 border-t border-slate-200 pt-3">
+        <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-900">
-              Hạn mức · {PLAN_LABELS[planSpec.tier]}
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-800">
+              <Shield className="w-3.5 h-3.5 text-indigo-600" />
+              Hạn mức gói {PLAN_LABELS[activeWorkspace.plan]}
             </span>
-            <a
-              href={SECTION_TO_ROUTE.billing}
-              onClick={(e) => {
-                e.preventDefault();
-                handleRoomSelect('billing');
-              }}
-              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+            <button
+              type="button"
+              onClick={() => handleNavSelect('billing')}
+              className="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
             >
-              <span>Nâng cấp</span>
-              <ArrowUpRight className="w-3 h-3" />
-            </a>
+              Nâng cấp
+            </button>
           </div>
-
           <QuotaRow
-            label="Kênh đang dùng"
+            label="Kênh đã nối"
             used={activeWorkspace.usage.channelsUsed}
             max={planSpec.maxChannels}
           />
           <QuotaRow
-            label="Bài hẹn lịch / tháng"
+            label="Bài hẹn lịch tháng"
             used={activeWorkspace.usage.postsThisMonth}
             max={planSpec.maxScheduledPostsPerMonth}
           />
           <QuotaRow
-            label="Lượt viết tự động / tháng"
+            label="Lượt AI & Trợ lý"
             used={activeWorkspace.usage.aiGenerationsThisMonth}
             max={planSpec.maxAiGenerationsPerMonth}
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/90 px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">
               {user.avatarInitials}
             </div>
             <div className="min-w-0">
-              <p className="truncate text-xs font-semibold text-slate-900">{user.name}</p>
+              <p className="truncate text-xs font-bold text-slate-900">{user.name}</p>
               <p className="truncate text-[10px] text-slate-500">{user.email}</p>
             </div>
           </div>
@@ -477,8 +371,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             type="button"
             onClick={onLogout}
             title="Đăng xuất"
-            aria-label="Đăng xuất"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -488,277 +381,128 @@ export const AppShell: React.FC<AppShellProps> = ({
   );
 
   return (
-    <div className="relative min-h-screen overflow-hidden text-slate-900">
-      {/* 1. Thế giới Không Gian 3D (hoặc Studio 2D Kinh Điển khi chế độ nhẹ / dự phòng) */}
-      {resolvedRenderMode === '2d-classic' ? (
-        <Studio2DCanvas
-          activeSection={activeSection}
-          workspace={activeWorkspace}
-          calendarJobs={calendarJobs}
-          sceneEvent={sceneEvent}
-          lightingMode={lightingMode}
-          selectedCharId={selectedCharId}
-          fallbackNotice={fallbackNotice}
-          onSelectSection={handleRoomSelect}
-          onSelectCharId={onSelectCharId}
-          onWorldAction={onWorldAction}
-          onRetry3D={() => handleChangeRenderMode('3d-lite')}
-        />
-      ) : (
-        <Campus3DViewport
-          activeSection={activeSection}
-          workspace={activeWorkspace}
-          calendarJobs={calendarJobs}
-          sceneEvent={sceneEvent}
-          cameraViewMode={cameraViewMode}
-          lightingMode={lightingMode}
-          motionPaused={motionPaused}
-          hudCollapsed={hudCollapsed}
-          qualityMode={resolvedRenderMode}
-          selectedCharId={selectedCharId}
-          onSelectSection={handleRoomSelect}
-          onSelectCharId={onSelectCharId}
-          onWorldAction={onWorldAction}
-          onWebglFallback={(reason) => {
-            setFallbackNotice(reason);
-            setRenderPreference('2d-classic');
-          }}
-        />
+    <div className="min-h-screen bg-slate-50 flex">
+      {/* Sidebar cố định trên Desktop */}
+      <aside className="hidden lg:block w-[264px] shrink-0 border-r border-slate-200 bg-white sticky top-0 h-screen overflow-y-auto">
+        {sidebarContent}
+      </aside>
+
+      {/* Ngăn kéo di động */}
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <div className="relative z-10 w-72 max-w-[85vw] bg-white h-full overflow-y-auto shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(false)}
+              aria-label="Đóng trình đơn"
+              className="absolute top-3 right-3 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            {sidebarContent}
+          </div>
+        </div>
       )}
 
-      {/* 2. Khung HUD Kính Nổi trên nền 3D */}
-      <div className="relative z-20 min-h-screen flex flex-col lg:flex-row pointer-events-none">
-        {/* Thanh bên kính mờ trên máy tính */}
-        {!hudCollapsed && (
-          <aside className="pointer-events-auto hidden lg:block lg:w-68 lg:shrink-0 border-r border-white/50 bg-white/82 backdrop-blur-xl shadow-xl h-screen sticky top-0 overflow-y-auto">
-            {sidebarContent}
-          </aside>
-        )}
-
-        {/* Ngăn kéo di động */}
-        {mobileDrawerOpen && (
-          <div className="pointer-events-auto fixed inset-0 z-50 lg:hidden flex">
-            <div
-              className="fixed inset-0 bg-slate-900/40 backdrop-blur-2xs"
-              onClick={() => setMobileDrawerOpen(false)}
-            />
-            <aside className="relative z-10 w-76 max-w-[88vw] bg-white/95 backdrop-blur-xl h-full shadow-2xl overflow-y-auto">
+      {/* Khung làm việc chính sạch sẽ, thoáng đãng */}
+      <div className="flex-1 min-w-0 flex flex-col pb-16 lg:pb-6">
+        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-md">
+          <div className="mx-auto max-w-7xl px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
-                onClick={() => setMobileDrawerOpen(false)}
-                aria-label="Đóng bảng chọn"
-                className="absolute right-3 top-3 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                onClick={() => setMobileDrawerOpen(true)}
+                aria-label="Mở trình đơn"
+                className="lg:hidden rounded-xl border border-slate-200 bg-white p-2 text-slate-700"
               >
-                <X className="w-4 h-4" />
+                <Menu className="w-4 h-4" />
               </button>
-              {sidebarContent}
-            </aside>
-          </div>
-        )}
-
-        {/* Cột nội dung chính + Thanh điều khiển 3D trên đỉnh */}
-        <div className="flex-1 flex flex-col min-w-0 pb-16 lg:pb-3">
-          {/* Thanh đầu trang kính nổi + Nút điều khiển Camera & Thế giới 3D */}
-          <header className="pointer-events-auto sticky top-0 z-20 mx-2 mt-2 sm:mx-4 sm:mt-3 rounded-2xl border border-white/60 bg-white/85 backdrop-blur-xl shadow-lg">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setMobileDrawerOpen(true)}
-                  aria-label="Mở bảng chọn cửa hàng"
-                  className="lg:hidden rounded-lg border border-slate-200 bg-white p-1.5 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                >
-                  <Menu className="w-4 h-4" />
-                </button>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h2 className="truncate text-xs sm:text-sm font-bold text-slate-900">
-                      {currentRoomDef.name}
-                    </h2>
-                    <span className="hidden sm:inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                      <Shield className="w-3 h-3 text-indigo-600" />
-                      {activeWorkspace.name}
-                    </span>
-                    <span className="hidden xl:inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono text-slate-500">
-                      {SECTION_TO_ROUTE[activeSection]}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bộ nút điều khiển Thế Giới 3D + Chế độ Hiển Thị + Sandbox/Live */}
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">
-                  <Monitor className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                  <select
-                    aria-label="Chế độ hiển thị không gian"
-                    value={renderPreference}
-                    onChange={(e) =>
-                      handleChangeRenderMode(e.target.value as StudioRenderMode)
-                    }
-                    className="bg-transparent text-[11px] font-semibold text-slate-800 focus:outline-none cursor-pointer"
-                  >
-                    <option value="auto">
-                      {RENDER_MODE_LABELS.auto} (
-                      {resolvedRenderMode === '3d-high'
-                        ? '3D Đầy Đủ'
-                        : resolvedRenderMode === '3d-lite'
-                          ? '3D Tiết Kiệm'
-                          : '2D'}
-                      )
-                    </option>
-                    <option value="3d-high">{RENDER_MODE_LABELS['3d-high']}</option>
-                    <option value="3d-lite">{RENDER_MODE_LABELS['3d-lite']}</option>
-                    <option value="2d-classic">{RENDER_MODE_LABELS['2d-classic']}</option>
-                  </select>
-                </div>
-
-                {resolvedRenderMode !== '2d-classic' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCameraViewMode((m) => (m === 'room' ? 'overview' : 'room'))
-                      }
-                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                        cameraViewMode === 'overview'
-                          ? 'border-indigo-500 bg-indigo-600 text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <Compass className="w-3.5 h-3.5" />
-                      <span>{cameraViewMode === 'overview' ? 'Vào phòng 3D' : 'Toàn cảnh 3D'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setMotionPaused((p) => !p)}
-                      title={motionPaused ? 'Tiếp tục chuyển động 3D' : 'Tạm dừng chuyển động 3D'}
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      {motionPaused ? (
-                        <Play className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Pause className="w-3.5 h-3.5 text-slate-600" />
-                      )}
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLightingMode((l) => (l === 'day' ? 'night' : 'day'))
-                  }
-                  title="Đổi ánh sáng Ngày / Đêm Studio"
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  {lightingMode === 'day' ? (
-                    <Moon className="w-3.5 h-3.5 text-indigo-600" />
-                  ) : (
-                    <Sun className="w-3.5 h-3.5 text-amber-500" />
-                  )}
-                  <span className="hidden md:inline">
-                    {lightingMode === 'day' ? 'Tối Studio' : 'Sáng Ban Ngày'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setHudCollapsed((c) => !c)}
-                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                    hudCollapsed
-                      ? 'border-emerald-500 bg-emerald-600 text-white shadow-md'
-                      : 'border-slate-200 bg-slate-900 text-white hover:bg-slate-800'
-                  }`}
-                >
-                  {hudCollapsed ? (
-                    <>
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Mở Bảng Thao Tác</span>
-                    </>
-                  ) : (
-                    <>
-                      <EyeOff className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Ngắm Trọn Không Gian</span>
-                    </>
-                  )}
-                </button>
-
-                <div
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
-                    isSandbox
-                      ? 'border-amber-300 bg-amber-50 text-amber-800'
-                      : 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                  }`}
-                >
-                  {isSandbox ? (
-                    <FlaskConical className="w-3.5 h-3.5 text-amber-600" />
-                  ) : (
-                    <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {isSandbox ? 'Thử nghiệm' : 'Chạy Thực tế'}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="truncate text-sm sm:text-base font-extrabold text-slate-900">
+                    {currentNav.label}
+                  </h2>
+                  <span className="hidden md:inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono text-slate-500">
+                    {SECTION_TO_ROUTE[activeSection]}
                   </span>
                 </div>
-
-                {canSwitchEnv && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onToggleEnvironmentMode(isSandbox ? 'LIVE' : 'SANDBOX')
-                    }
-                    className="hidden xl:inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    Đổi sang {isSandbox ? 'Thực tế' : 'Thử nghiệm'}
-                  </button>
-                )}
+                <p className="hidden sm:block truncate text-[11px] text-slate-500">
+                  {currentNav.subtitle} · <strong>{activeWorkspace.name}</strong>
+                </p>
               </div>
             </div>
 
-            {(isSandbox || activeWorkspace.role === 'VIEWER') && (
+            <div className="flex items-center gap-2 shrink-0">
               <div
-                className={`px-3 sm:px-4 py-1 text-[11px] font-medium flex items-center justify-between gap-2 border-t rounded-b-2xl ${
-                  activeWorkspace.role === 'VIEWER'
-                    ? 'bg-slate-100/90 border-slate-200 text-slate-700'
-                    : 'bg-amber-50/90 border-amber-200/80 text-amber-900'
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                  isSandbox
+                    ? 'border-amber-300 bg-amber-50 text-amber-800'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-800'
                 }`}
               >
-                <span className="truncate">
-                  {activeWorkspace.role === 'VIEWER'
-                    ? 'Vai trò Người xem: chỉ được quan sát không gian 3D và xem dữ liệu, không thể chỉnh sửa.'
-                    : 'Chế độ Thử nghiệm: nhân vật 3D & trạm kênh chạy mô phỏng an toàn, không đẩy lên tài khoản thật.'}
-                </span>
-                {isSandbox && canSwitchEnv && (
-                  <button
-                    type="button"
-                    onClick={() => onToggleEnvironmentMode('LIVE')}
-                    className="xl:hidden shrink-0 font-bold underline cursor-pointer"
-                  >
-                    Bật Thực tế
-                  </button>
+                {isSandbox ? (
+                  <FlaskConical className="w-3.5 h-3.5 text-amber-600" />
+                ) : (
+                  <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
                 )}
+                <span>{isSandbox ? 'Thử nghiệm' : 'Chạy Thực tế'}</span>
               </div>
-            )}
-          </header>
 
-          {/* Khung thao tác nghiệp vụ kính mờ nổi (thu gọn được để xem trọn mô hình 3D) */}
-          {!hudCollapsed && (
-            <main className="pointer-events-auto flex-1 p-2 sm:p-4 lg:p-5 flex justify-end items-start">
-              <div className="w-full lg:max-w-[920px] xl:max-w-[1060px] max-h-[calc(100vh-148px)] lg:max-h-[calc(100vh-116px)] overflow-y-auto rounded-3xl border border-white/70 bg-white/88 backdrop-blur-xl p-3 sm:p-4 shadow-2xl">
-                {children}
-              </div>
-            </main>
+              {canSwitchEnv && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onToggleEnvironmentMode(isSandbox ? 'LIVE' : 'SANDBOX')
+                  }
+                  className="hidden sm:inline-flex items-center rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Đổi sang {isSandbox ? 'Thực tế' : 'Thử nghiệm'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {(isSandbox || activeWorkspace.role === 'VIEWER') && (
+            <div
+              className={`border-t px-3 sm:px-6 py-1 text-[11px] font-medium flex items-center justify-between gap-2 ${
+                activeWorkspace.role === 'VIEWER'
+                  ? 'bg-slate-100 border-slate-200 text-slate-700'
+                  : 'bg-amber-50/90 border-amber-200/80 text-amber-900'
+              }`}
+            >
+              <span className="truncate">
+                {activeWorkspace.role === 'VIEWER'
+                  ? 'Vai trò Người xem: chỉ được xem dữ liệu, không thể chỉnh sửa hoặc đăng bài.'
+                  : 'Chế độ Thử nghiệm đang bật: đăng bài kiểm tra an toàn, không đẩy lên tài khoản thật.'}
+              </span>
+              {isSandbox && canSwitchEnv && (
+                <button
+                  type="button"
+                  onClick={() => onToggleEnvironmentMode('LIVE')}
+                  className="sm:hidden shrink-0 font-bold underline cursor-pointer"
+                >
+                  Bật Thực tế
+                </button>
+              )}
+            </div>
           )}
-        </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-7xl flex-1 px-3 sm:px-6 py-4 sm:py-5">
+          {children}
+        </main>
       </div>
 
-      {/* Thanh điều hướng đáy trên điện thoại (360px) */}
+      {/* Thanh điều hướng đáy trên điện thoại */}
       <nav
         aria-label="Điều hướng nhanh trên điện thoại"
-        className="fixed bottom-0 inset-x-0 z-30 lg:hidden border-t border-white/60 bg-white/92 backdrop-blur-xl grid grid-cols-5"
+        className="fixed bottom-0 inset-x-0 z-30 lg:hidden border-t border-slate-200 bg-white/95 backdrop-blur-md grid grid-cols-5"
       >
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.slice(0, 5).map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id;
           return (
@@ -767,7 +511,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               href={SECTION_TO_ROUTE[item.id]}
               onClick={(e) => {
                 e.preventDefault();
-                handleRoomSelect(item.id);
+                handleNavSelect(item.id);
               }}
               className={`flex flex-col items-center justify-center py-2 px-1 text-[10px] font-semibold cursor-pointer ${
                 active ? 'text-indigo-600' : 'text-slate-500'
@@ -780,7 +524,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         })}
       </nav>
 
-      {/* Hộp thoại tạo Cửa hàng / Không gian mới */}
+      {/* Hộp thoại tạo Cửa hàng mới */}
       {createModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
@@ -803,7 +547,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             </div>
             <p className="text-xs text-slate-600 mb-4">
-              Mỗi cửa hàng cô lập hoàn toàn khóa kết nối, hồ sơ thương hiệu, kho hình ảnh và lịch đăng bài riêng biệt.
+              Mỗi cửa hàng cô lập hoàn toàn khóa kết nối, kho sản phẩm, hồ sơ thương hiệu và lịch đăng bài riêng biệt.
             </p>
             <form onSubmit={handleCreateSubmit} className="space-y-4">
               <div>
@@ -836,7 +580,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   disabled={!newWorkspaceName.trim()}
                   className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                 >
-                  Tạo cửa hàng (Thử nghiệm)
+                  Tạo cửa hàng
                 </button>
               </div>
             </form>

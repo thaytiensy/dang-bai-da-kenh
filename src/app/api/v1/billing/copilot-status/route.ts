@@ -12,7 +12,22 @@ export async function GET(request: NextRequest) {
       tenant.ctx.user.id,
       tenant.ctx.workspace.id
     );
-    return ok({ subscription }, { workspaceId: tenant.ctx.workspace.id });
+    const mainPlanTier = tenant.ctx.workspace.planTier;
+    const unifiedSubscription =
+      mainPlanTier !== 'FREE'
+        ? {
+            ...subscription,
+            tier: 'pro' as const,
+            billingCycle: subscription.billingCycle ?? 'monthly',
+            proActivatedAt: subscription.proActivatedAt ?? tenant.ctx.workspace.updatedAt,
+            proExpiresAt: null,
+          }
+        : subscription;
+
+    return ok(
+      { subscription: unifiedSubscription, mainPlanTier },
+      { workspaceId: tenant.ctx.workspace.id }
+    );
   } catch (error) {
     return handleRouteError(error);
   }

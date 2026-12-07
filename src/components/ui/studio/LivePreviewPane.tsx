@@ -34,6 +34,7 @@ interface LivePreviewPaneProps {
   variants: Record<ChannelId, ChannelVariant>;
   validations: Record<ChannelId, ChannelValidationResult>;
   media: MediaAsset | null;
+  mediaItems?: MediaAsset[];
   hasAnyBlocking: boolean;
   onSelectChannel: (ch: ChannelId) => void;
 }
@@ -57,6 +58,7 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
   variants,
   validations,
   media,
+  mediaItems = [],
   hasAnyBlocking,
   onSelectChannel,
 }) => {
@@ -206,6 +208,11 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
           {media.coverApplied && (
             <div className="pointer-events-none absolute top-3 left-3 z-15 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white shadow">
               Ảnh bìa {workspace.brandProfile.shopName}
+            </div>
+          )}
+          {mediaItems.length > 1 && (
+            <div className="pointer-events-none absolute top-3 right-3 z-25 rounded-full bg-black/75 px-2.5 py-0.5 text-[10px] font-bold text-white shadow">
+              Album · {mediaItems.length} tệp
             </div>
           )}
         </>

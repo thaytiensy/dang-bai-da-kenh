@@ -23,6 +23,12 @@ import {
   BillingOrderRecord,
   CopilotSubscriptionRecord,
   OAuthConsumedNonceRecord,
+  ProductRecord,
+  CampaignRecord,
+  ShortLinkRecord,
+  ShortLinkClickRecord,
+  LandingPageRecord,
+  PostAnalyticsRecord,
   buildOAuthCallbackPath,
 } from '../types/backend';
 import { CryptoVault } from '../security/crypto-vault';
@@ -43,6 +49,12 @@ export interface DatabaseState {
   billingOrders: BillingOrderRecord[];
   copilotSubscriptions: CopilotSubscriptionRecord[];
   oauthConsumedNonces: OAuthConsumedNonceRecord[];
+  products: ProductRecord[];
+  campaigns: CampaignRecord[];
+  shortLinks: ShortLinkRecord[];
+  shortLinkClicks: ShortLinkClickRecord[];
+  landingPages: LandingPageRecord[];
+  postAnalytics: PostAnalyticsRecord[];
 }
 
 function emptyState(): DatabaseState {
@@ -62,6 +74,12 @@ function emptyState(): DatabaseState {
     billingOrders: [],
     copilotSubscriptions: [],
     oauthConsumedNonces: [],
+    products: [],
+    campaigns: [],
+    shortLinks: [],
+    shortLinkClicks: [],
+    landingPages: [],
+    postAnalytics: [],
   };
 }
 
@@ -158,6 +176,36 @@ export interface Repository {
   upsertCopilotSubscription(sub: CopilotSubscriptionRecord): Promise<CopilotSubscriptionRecord>;
 
   consumeOAuthNonce(nonce: string, expiresAtIso: string): Promise<boolean>;
+
+  createProduct(product: ProductRecord): Promise<ProductRecord>;
+  listProducts(workspaceId: string): Promise<ProductRecord[]>;
+  findProductById(workspaceId: string, id: string): Promise<ProductRecord | null>;
+  updateProduct(workspaceId: string, id: string, patch: Partial<ProductRecord>): Promise<ProductRecord | null>;
+  deleteProduct(workspaceId: string, id: string): Promise<boolean>;
+
+  createCampaign(campaign: CampaignRecord): Promise<CampaignRecord>;
+  listCampaigns(workspaceId: string): Promise<CampaignRecord[]>;
+  findCampaignById(workspaceId: string, id: string): Promise<CampaignRecord | null>;
+  updateCampaign(workspaceId: string, id: string, patch: Partial<CampaignRecord>): Promise<CampaignRecord | null>;
+  deleteCampaign(workspaceId: string, id: string): Promise<boolean>;
+
+  createShortLink(link: ShortLinkRecord): Promise<ShortLinkRecord>;
+  listShortLinks(workspaceId: string): Promise<ShortLinkRecord[]>;
+  findShortLinkByCode(code: string): Promise<ShortLinkRecord | null>;
+  recordShortLinkClick(click: ShortLinkClickRecord): Promise<ShortLinkRecord | null>;
+  listShortLinkClicks(workspaceId: string, shortLinkId?: string): Promise<ShortLinkClickRecord[]>;
+  deleteShortLink(workspaceId: string, id: string): Promise<boolean>;
+
+  createLandingPage(page: LandingPageRecord): Promise<LandingPageRecord>;
+  listLandingPages(workspaceId: string): Promise<LandingPageRecord[]>;
+  findLandingPageById(workspaceId: string, id: string): Promise<LandingPageRecord | null>;
+  findLandingPageBySlug(slug: string): Promise<LandingPageRecord | null>;
+  updateLandingPage(workspaceId: string, id: string, patch: Partial<LandingPageRecord>): Promise<LandingPageRecord | null>;
+  incrementLandingPageCounter(slug: string, field: 'views' | 'ctaClicks'): Promise<void>;
+  deleteLandingPage(workspaceId: string, id: string): Promise<boolean>;
+
+  upsertPostAnalytics(item: PostAnalyticsRecord): Promise<PostAnalyticsRecord>;
+  listPostAnalytics(workspaceId: string, postId?: string): Promise<PostAnalyticsRecord[]>;
 };
 
 export interface LocalStoreRepositoryOptions {
@@ -199,6 +247,12 @@ export class LocalStoreRepository implements Repository {
         billingOrders: parsed.billingOrders ?? [],
         copilotSubscriptions: parsed.copilotSubscriptions ?? [],
         oauthConsumedNonces: parsed.oauthConsumedNonces ?? [],
+        products: parsed.products ?? [],
+        campaigns: parsed.campaigns ?? [],
+        shortLinks: parsed.shortLinks ?? [],
+        shortLinkClicks: parsed.shortLinkClicks ?? [],
+        landingPages: parsed.landingPages ?? [],
+        postAnalytics: parsed.postAnalytics ?? [],
       };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -827,6 +881,267 @@ export class LocalStoreRepository implements Repository {
     });
     if (!this.inTx) await this.persist();
     return true;
+  }
+
+  public async createProduct(product: ProductRecord): Promise<ProductRecord> {
+    await this.ensureLoaded();
+    const record = clone(product);
+    this.state.products.push(record);
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async listProducts(workspaceId: string): Promise<ProductRecord[]> {
+    await this.ensureLoaded();
+    return this.state.products
+      .filter((p) => p.workspaceId === workspaceId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(clone);
+  }
+
+  public async findProductById(workspaceId: string, id: string): Promise<ProductRecord | null> {
+    await this.ensureLoaded();
+    const found = this.state.products.find((p) => p.workspaceId === workspaceId && p.id === id);
+    return found ? clone(found) : null;
+  }
+
+  public async updateProduct(
+    workspaceId: string,
+    id: string,
+    patch: Partial<ProductRecord>
+  ): Promise<ProductRecord | null> {
+    await this.ensureLoaded();
+    const idx = this.state.products.findIndex((p) => p.workspaceId === workspaceId && p.id === id);
+    if (idx === -1) return null;
+    const updated: ProductRecord = {
+      ...this.state.products[idx]!,
+      ...clone(patch),
+      id,
+      workspaceId,
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    this.state.products[idx] = updated;
+    if (!this.inTx) await this.persist();
+    return clone(updated);
+  }
+
+  public async deleteProduct(workspaceId: string, id: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.products.length;
+    this.state.products = this.state.products.filter(
+      (p) => !(p.workspaceId === workspaceId && p.id === id)
+    );
+    const removed = this.state.products.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async createCampaign(campaign: CampaignRecord): Promise<CampaignRecord> {
+    await this.ensureLoaded();
+    const record = clone(campaign);
+    this.state.campaigns.push(record);
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async listCampaigns(workspaceId: string): Promise<CampaignRecord[]> {
+    await this.ensureLoaded();
+    return this.state.campaigns
+      .filter((c) => c.workspaceId === workspaceId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(clone);
+  }
+
+  public async findCampaignById(workspaceId: string, id: string): Promise<CampaignRecord | null> {
+    await this.ensureLoaded();
+    const found = this.state.campaigns.find((c) => c.workspaceId === workspaceId && c.id === id);
+    return found ? clone(found) : null;
+  }
+
+  public async updateCampaign(
+    workspaceId: string,
+    id: string,
+    patch: Partial<CampaignRecord>
+  ): Promise<CampaignRecord | null> {
+    await this.ensureLoaded();
+    const idx = this.state.campaigns.findIndex((c) => c.workspaceId === workspaceId && c.id === id);
+    if (idx === -1) return null;
+    const updated: CampaignRecord = {
+      ...this.state.campaigns[idx]!,
+      ...clone(patch),
+      id,
+      workspaceId,
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    this.state.campaigns[idx] = updated;
+    if (!this.inTx) await this.persist();
+    return clone(updated);
+  }
+
+  public async deleteCampaign(workspaceId: string, id: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.campaigns.length;
+    this.state.campaigns = this.state.campaigns.filter(
+      (c) => !(c.workspaceId === workspaceId && c.id === id)
+    );
+    const removed = this.state.campaigns.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async createShortLink(link: ShortLinkRecord): Promise<ShortLinkRecord> {
+    await this.ensureLoaded();
+    const record = clone(link);
+    this.state.shortLinks.push(record);
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async listShortLinks(workspaceId: string): Promise<ShortLinkRecord[]> {
+    await this.ensureLoaded();
+    return this.state.shortLinks
+      .filter((l) => l.workspaceId === workspaceId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(clone);
+  }
+
+  public async findShortLinkByCode(code: string): Promise<ShortLinkRecord | null> {
+    await this.ensureLoaded();
+    const found = this.state.shortLinks.find((l) => l.code === code);
+    return found ? clone(found) : null;
+  }
+
+  public async recordShortLinkClick(click: ShortLinkClickRecord): Promise<ShortLinkRecord | null> {
+    await this.ensureLoaded();
+    const idx = this.state.shortLinks.findIndex((l) => l.id === click.shortLinkId);
+    if (idx === -1) return null;
+    this.state.shortLinkClicks.push(clone(click));
+    const current = this.state.shortLinks[idx]!;
+    const updated: ShortLinkRecord = {
+      ...current,
+      clicksCount: current.clicksCount + 1,
+      lastClickedAt: click.clickedAt,
+    };
+    this.state.shortLinks[idx] = updated;
+    if (!this.inTx) await this.persist();
+    return clone(updated);
+  }
+
+  public async listShortLinkClicks(
+    workspaceId: string,
+    shortLinkId?: string
+  ): Promise<ShortLinkClickRecord[]> {
+    await this.ensureLoaded();
+    return this.state.shortLinkClicks
+      .filter((c) => c.workspaceId === workspaceId && (!shortLinkId || c.shortLinkId === shortLinkId))
+      .sort((a, b) => b.clickedAt.localeCompare(a.clickedAt))
+      .map(clone);
+  }
+
+  public async deleteShortLink(workspaceId: string, id: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.shortLinks.length;
+    this.state.shortLinks = this.state.shortLinks.filter(
+      (l) => !(l.workspaceId === workspaceId && l.id === id)
+    );
+    const removed = this.state.shortLinks.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async createLandingPage(page: LandingPageRecord): Promise<LandingPageRecord> {
+    await this.ensureLoaded();
+    const record = clone(page);
+    this.state.landingPages.push(record);
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async listLandingPages(workspaceId: string): Promise<LandingPageRecord[]> {
+    await this.ensureLoaded();
+    return this.state.landingPages
+      .filter((p) => p.workspaceId === workspaceId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(clone);
+  }
+
+  public async findLandingPageById(workspaceId: string, id: string): Promise<LandingPageRecord | null> {
+    await this.ensureLoaded();
+    const found = this.state.landingPages.find((p) => p.workspaceId === workspaceId && p.id === id);
+    return found ? clone(found) : null;
+  }
+
+  public async findLandingPageBySlug(slug: string): Promise<LandingPageRecord | null> {
+    await this.ensureLoaded();
+    const found = this.state.landingPages.find((p) => p.slug === slug);
+    return found ? clone(found) : null;
+  }
+
+  public async updateLandingPage(
+    workspaceId: string,
+    id: string,
+    patch: Partial<LandingPageRecord>
+  ): Promise<LandingPageRecord | null> {
+    await this.ensureLoaded();
+    const idx = this.state.landingPages.findIndex((p) => p.workspaceId === workspaceId && p.id === id);
+    if (idx === -1) return null;
+    const updated: LandingPageRecord = {
+      ...this.state.landingPages[idx]!,
+      ...clone(patch),
+      id,
+      workspaceId,
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    this.state.landingPages[idx] = updated;
+    if (!this.inTx) await this.persist();
+    return clone(updated);
+  }
+
+  public async incrementLandingPageCounter(slug: string, field: 'views' | 'ctaClicks'): Promise<void> {
+    await this.ensureLoaded();
+    const idx = this.state.landingPages.findIndex((p) => p.slug === slug);
+    if (idx === -1) return;
+    const current = this.state.landingPages[idx]!;
+    this.state.landingPages[idx] = {
+      ...current,
+      viewsCount: field === 'views' ? current.viewsCount + 1 : current.viewsCount,
+      ctaClicksCount: field === 'ctaClicks' ? current.ctaClicksCount + 1 : current.ctaClicksCount,
+    };
+    if (!this.inTx) await this.persist();
+  }
+
+  public async deleteLandingPage(workspaceId: string, id: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const before = this.state.landingPages.length;
+    this.state.landingPages = this.state.landingPages.filter(
+      (p) => !(p.workspaceId === workspaceId && p.id === id)
+    );
+    const removed = this.state.landingPages.length < before;
+    if (removed && !this.inTx) await this.persist();
+    return removed;
+  }
+
+  public async upsertPostAnalytics(item: PostAnalyticsRecord): Promise<PostAnalyticsRecord> {
+    await this.ensureLoaded();
+    const idx = this.state.postAnalytics.findIndex(
+      (a) => a.postId === item.postId && a.channel === item.channel
+    );
+    const record = clone(item);
+    if (idx === -1) {
+      this.state.postAnalytics.push(record);
+    } else {
+      this.state.postAnalytics[idx] = record;
+    }
+    if (!this.inTx) await this.persist();
+    return clone(record);
+  }
+
+  public async listPostAnalytics(workspaceId: string, postId?: string): Promise<PostAnalyticsRecord[]> {
+    await this.ensureLoaded();
+    return this.state.postAnalytics
+      .filter((a) => a.workspaceId === workspaceId && (!postId || a.postId === postId))
+      .sort((a, b) => b.syncedAt.localeCompare(a.syncedAt))
+      .map(clone);
   }
 
 }

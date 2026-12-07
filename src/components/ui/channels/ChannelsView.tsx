@@ -39,6 +39,14 @@ interface ChannelsViewProps {
   onConnectChannel: (channel: ChannelId, mode: 'SANDBOX' | 'LIVE') => Promise<void> | void;
   onDisconnectChannel: (channel: ChannelId) => Promise<void> | void;
   onRefreshSync?: () => Promise<void> | void;
+  onSaveBrandKit?: (patch: {
+    brandName: string;
+    niche: string;
+    websiteOrShopUrl: string;
+    watermarkText: string;
+    defaultHashtags: string[];
+    forbiddenTerms: string[];
+  }) => Promise<void>;
   onGoToBilling: () => void;
 }
 
@@ -48,9 +56,19 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
   onConnectChannel,
   onDisconnectChannel,
   onRefreshSync,
+  onSaveBrandKit,
   onGoToBilling,
 }) => {
-  const [activeTab, setActiveTab] = useState<'social' | 'destinations' | 'inbound'>('social');
+  const [activeTab, setActiveTab] = useState<'social' | 'brand' | 'advanced'>('social');
+  const [advancedSubTab, setAdvancedSubTab] = useState<'destinations' | 'inbound'>('destinations');
+  const [bkBrandName, setBkBrandName] = useState(workspace.brandProfile.shopName || workspace.name);
+  const [bkNiche, setBkNiche] = useState(workspace.brandProfile.niche || '');
+  const [bkWebsite, setBkWebsite] = useState(workspace.brandProfile.websiteOrShopUrl || '');
+  const [bkWatermark, setBkWatermark] = useState(workspace.brandProfile.watermarkText || '');
+  const [bkHashtags, setBkHashtags] = useState((workspace.brandProfile.defaultHashtags ?? []).join(', '));
+  const [bkForbidden, setBkForbidden] = useState((workspace.brandProfile.forbiddenTerms ?? []).join(', '));
+  const [savingBrandKit, setSavingBrandKit] = useState(false);
+  const [brandSavedMsg, setBrandSavedMsg] = useState<string | null>(null);
   const [connectingChannel, setConnectingChannel] = useState<ChannelId | null>(null);
   const [bulkConnecting, setBulkConnecting] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -306,37 +324,28 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('destinations')}
+            onClick={() => setActiveTab('brand')}
             className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-bold transition cursor-pointer ${
-              activeTab === 'destinations'
+              activeTab === 'brand'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
-            <Globe className="w-4 h-4" />
-            <span>Xuất Tới Bất Kỳ Web / App</span>
-            <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold ${
-                activeTab === 'destinations'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-indigo-100 text-indigo-700'
-              }`}
-            >
-              {destinations.length} đích
-            </span>
+            <ShieldCheck className="w-4 h-4" />
+            <span>Hồ Sơ Thương Hiệu</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveTab('inbound')}
+            onClick={() => setActiveTab('advanced')}
             className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-bold transition cursor-pointer ${
-              activeTab === 'inbound'
+              activeTab === 'advanced'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
-            <Webhook className="w-4 h-4" />
-            <span>Cổng Tiếp Nhận Tự Động (Inbound API)</span>
+            <Code className="w-4 h-4" />
+            <span>Nâng cao (API / Webhook)</span>
           </button>
         </div>
 
@@ -559,8 +568,163 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: XUẤT TỚI BẤT KỲ WEBSITE & ỨNG DỤNG TRÊN INTERNET */}
-      {activeTab === 'destinations' && (
+      {/* TAB 2: HỒ SƠ THƯƠNG HIỆU (BRAND KIT) */}
+      {activeTab === 'brand' && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!onSaveBrandKit) return;
+            setSavingBrandKit(true);
+            setBrandSavedMsg(null);
+            try {
+              await onSaveBrandKit({
+                brandName: bkBrandName.trim() || workspace.name,
+                niche: bkNiche.trim(),
+                websiteOrShopUrl: bkWebsite.trim(),
+                watermarkText: bkWatermark.trim(),
+                defaultHashtags: bkHashtags
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+                forbiddenTerms: bkForbidden
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              });
+              setBrandSavedMsg('Đã lưu Hồ sơ Thương hiệu xuống Neon Postgres.');
+            } finally {
+              setSavingBrandKit(false);
+            }
+          }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4"
+        >
+          <div>
+            <h4 className="text-sm font-bold text-slate-900">
+              Bộ Nhận Diện Thương Hiệu & Từ Cấm Riêng ({workspace.name})
+            </h4>
+            <p className="text-xs text-slate-500">
+              AI tự động dùng tên thương hiệu, hashtag mặc định và danh sách từ cấm này mỗi khi tối ưu bài viết.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="text-xs font-semibold text-slate-700 space-y-1">
+              <span>Tên thương hiệu / Cửa hàng</span>
+              <input
+                type="text"
+                disabled={!canManage}
+                value={bkBrandName}
+                onChange={(e) => setBkBrandName(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="text-xs font-semibold text-slate-700 space-y-1">
+              <span>Ngành hàng / Lĩnh vực</span>
+              <input
+                type="text"
+                disabled={!canManage}
+                value={bkNiche}
+                onChange={(e) => setBkNiche(e.target.value)}
+                placeholder="VD: Mỹ phẩm thiên nhiên, Gia dụng thông minh..."
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="text-xs font-semibold text-slate-700 space-y-1">
+              <span>Website / Gian hàng chính</span>
+              <input
+                type="url"
+                disabled={!canManage}
+                value={bkWebsite}
+                onChange={(e) => setBkWebsite(e.target.value)}
+                placeholder="https://..."
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="text-xs font-semibold text-slate-700 space-y-1">
+              <span>Chữ đóng dấu bản quyền (Watermark)</span>
+              <input
+                type="text"
+                disabled={!canManage}
+                value={bkWatermark}
+                onChange={(e) => setBkWatermark(e.target.value)}
+                placeholder="@thuonghieu"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="text-xs font-semibold text-slate-700 space-y-1">
+              <span>Hashtag mặc định (cách nhau dấu phẩy)</span>
+              <input
+                type="text"
+                disabled={!canManage}
+                value={bkHashtags}
+                onChange={(e) => setBkHashtags(e.target.value)}
+                placeholder="#TenShop, #ReviewThucTe"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="text-xs font-semibold text-slate-700 space-y-1">
+              <span>Từ khóa cấm riêng của shop (cách nhau dấu phẩy)</span>
+              <input
+                type="text"
+                disabled={!canManage}
+                value={bkForbidden}
+                onChange={(e) => setBkForbidden(e.target.value)}
+                placeholder="VD: tên đối thủ, từ nhạy cảm nội bộ..."
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+          </div>
+
+          {brandSavedMsg && (
+            <p className="text-xs font-semibold text-emerald-700">{brandSavedMsg}</p>
+          )}
+
+          {canManage && (
+            <button
+              type="submit"
+              disabled={savingBrandKit}
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+            >
+              <span>{savingBrandKit ? 'Đang lưu...' : 'Lưu Hồ Sơ Thương Hiệu'}</span>
+            </button>
+          )}
+        </form>
+      )}
+
+      {/* TAB 3: TÍCH HỢP NÂNG CAO (API / WEBHOOK) */}
+      {activeTab === 'advanced' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAdvancedSubTab('destinations')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                advancedSubTab === 'destinations'
+                  ? 'bg-slate-900 text-white'
+                  : 'border border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Đích đến Webhook ({destinations.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdvancedSubTab('inbound')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                advancedSubTab === 'inbound'
+                  ? 'bg-slate-900 text-white'
+                  : 'border border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              <Webhook className="w-3.5 h-3.5" />
+              <span>Cổng Tiếp Nhận Inbound API</span>
+            </button>
+          </div>
+
+          {advancedSubTab === 'destinations' && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
             <div>
@@ -681,11 +845,11 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
               );
             })}
           </div>
-        </div>
-      )}
+          </div>
+          )}
 
-      {/* TAB 3: CỔNG TIẾP NHẬN NỘI DUNG TỰ ĐỘNG (INBOUND WEBHOOK API) */}
-      {activeTab === 'inbound' && (
+          {/* TAB 3B: CỔNG TIẾP NHẬN NỘI DUNG TỰ ĐỘNG (INBOUND WEBHOOK API) */}
+          {advancedSubTab === 'inbound' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
             <div className="space-y-1">
@@ -770,6 +934,8 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
+          )}
         </div>
       )}
 

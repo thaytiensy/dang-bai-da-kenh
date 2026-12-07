@@ -27,6 +27,19 @@ export type AuthMode = 'sandbox' | 'live';
 
 export type PolicyMode = 'strict_ecommerce' | 'social_brand';
 
+export type ContentFrameworkId =
+  | 'social_promo'
+  | 'pr_article'
+  | 'product_review'
+  | 'comparison_ab'
+  | 'video_script_3s';
+
+export interface AbHookOption {
+  id: string;
+  angle: string;
+  hookText: string;
+}
+
 export type PostStatus =
   | 'DRAFT'
   | 'IN_REVIEW'
@@ -73,10 +86,13 @@ export interface Workspace {
   brandMetadata?: {
     handle?: string;
     niche?: string;
+    websiteOrShopUrl?: string;
+    targetAudience?: string;
     watermarkText?: string;
     watermarkPosition?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
     coverThemeColor?: string;
     defaultHashtags?: string[];
+    forbiddenTerms?: string[];
     tiktokShopProductTitle?: string;
     tiktokShopPriceVnd?: number;
   };
@@ -182,6 +198,10 @@ export interface MasterPost {
   title: string;
   sourceContent: string;
   sourceUrl?: string | null;
+  productId?: string | null;
+  campaignId?: string | null;
+  contentFramework?: ContentFrameworkId;
+  abHooks?: AbHookOption[];
   tone: ToneId;
   policyMode: PolicyMode;
   status: PostStatus;

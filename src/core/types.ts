@@ -36,6 +36,16 @@ export const POLICY_MODES = ['strict_ecommerce', 'social_brand'] as const;
 
 export type PolicyMode = (typeof POLICY_MODES)[number];
 
+export const CONTENT_FRAMEWORK_IDS = [
+  'social_promo',
+  'pr_article',
+  'product_review',
+  'comparison_ab',
+  'video_script_3s',
+] as const;
+
+export type ContentFrameworkId = (typeof CONTENT_FRAMEWORK_IDS)[number];
+
 export const WatermarkCornerSchema = z.enum([
   'top-left',
   'top-right',

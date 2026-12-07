@@ -30,6 +30,16 @@ import {
   GeneratedAppRecord,
   BillingOrderRecord,
   CopilotSubscriptionRecord,
+  ProductRecord,
+  CampaignRecord,
+  CampaignGoal,
+  ShortLinkRecord,
+  ShortLinkClickRecord,
+  LandingPageRecord,
+  LandingPageLinkItem,
+  PostAnalyticsRecord,
+  ContentFrameworkId,
+  AbHookOption,
   UniversalWebhookAdapter,
   type WebhookTestResult,
   type WebhookDispatchResult,
@@ -48,8 +58,10 @@ import {
   splitIntoThreads,
   validateMediaForChannel,
   type ChannelId as AiChannelId,
+  type ContentFrameworkId as AiContentFrameworkId,
   type CropMode as AiCropMode,
   type PolicyMode as AiPolicyMode,
+  type ProductContentContext,
   type QuickPostPackOutput,
   type ToneId as AiToneId,
   type WorkspaceBrandContext,
@@ -221,6 +233,8 @@ interface ExtendedBrandProfile {
   environmentMode?: 'SANDBOX' | 'LIVE';
   handle?: string;
   niche?: string;
+  websiteOrShopUrl?: string;
+  targetAudience?: string;
   watermarkText?: string;
   watermarkPosition?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   coverThemeColor?: string;
@@ -235,6 +249,10 @@ interface ExtendedPostFields {
   tone?: ToneId;
   policyMode?: PolicyMode;
   mediaAssetIds?: string[];
+  productId?: string | null;
+  campaignId?: string | null;
+  contentFramework?: ContentFrameworkId | null;
+  abHooks?: AbHookOption[];
 }
 
 interface RuntimeInstances {
@@ -374,10 +392,13 @@ function toOmniWorkspace(ws: CoreWorkspace): Workspace {
     brandMetadata: {
       handle: bp.handle ?? `@${ws.slug.slice(0, 20)}`,
       niche: bp.niche ?? 'Thương mại điện tử và đa kênh',
+      websiteOrShopUrl: bp.websiteOrShopUrl,
+      targetAudience: bp.targetAudience,
       watermarkText: bp.watermarkText ?? `@${ws.slug.slice(0, 20)}`,
       watermarkPosition: bp.watermarkPosition ?? 'bottom-right',
       coverThemeColor: bp.coverThemeColor ?? '#4f46e5',
       defaultHashtags: bp.defaultHashtags ?? ['#DangBaiDaKenh'],
+      forbiddenTerms: bp.forbiddenTerms ?? [],
       tiktokShopProductTitle:
         bp.tiktokShopProductTitle ?? `Sản phẩm nổi bật ${bp.brandName || ws.name}`,
       tiktokShopPriceVnd: bp.tiktokShopPriceVnd ?? 249000,
@@ -579,10 +600,16 @@ async function buildAiChannelVariants(params: {
   sourceUrl?: string | null;
   tone: ToneId;
   policyMode: PolicyMode;
+  frameworkId?: ContentFrameworkId;
+  productContext?: ProductContentContext;
   channels: ChannelId[];
   accounts: CoreConnectedAccount[];
   mediaUrls: string[];
-}): Promise<{ coreVariants: CoreChannelVariant[]; omniVariants: Partial<Record<ChannelId, ChannelVariant>> }> {
+}): Promise<{
+  coreVariants: CoreChannelVariant[];
+  omniVariants: Partial<Record<ChannelId, ChannelVariant>>;
+  abHooks: AbHookOption[];
+}> {
   const {
     workspace,
     postId,
@@ -591,6 +618,8 @@ async function buildAiChannelVariants(params: {
     sourceUrl,
     tone,
     policyMode,
+    frameworkId,
+    productContext,
     channels,
     accounts,
     mediaUrls,
@@ -602,6 +631,8 @@ async function buildAiChannelVariants(params: {
     rawInput: `${title}\n\n${sourceContent}${sourceUrl ? `\n${sourceUrl}` : ''}`,
     workspaceBrandContext: brand,
     toneId: toAiTone(tone),
+    frameworkId: (frameworkId ?? 'social_promo') as AiContentFrameworkId,
+    productContext,
     platforms: channels.map(toAiChannel),
     policyModeOverride: policyMode as AiPolicyMode,
     isCommerce: policyMode === 'strict_ecommerce',
@@ -694,7 +725,7 @@ async function buildAiChannelVariants(params: {
     omniVariants[ch] = mapCoreVariantToOmni(coreVariant, policyMode, bp.forbiddenTerms ?? []);
   }
 
-  return { coreVariants, omniVariants };
+  return { coreVariants, omniVariants, abHooks: aiRes.abHooks ?? [] };
 }
 
 function translateError(error: unknown): never {
@@ -1147,6 +1178,14 @@ export const appRuntime = {
       name?: string;
       brandName?: string;
       watermarkUrl?: string | null;
+      niche?: string;
+      websiteOrShopUrl?: string;
+      targetAudience?: string;
+      watermarkText?: string;
+      watermarkPosition?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+      coverThemeColor?: string;
+      defaultHashtags?: string[];
+      forbiddenTerms?: string[];
       defaultPolicyMode?: PolicyMode;
       defaultTone?: ToneId;
       timezone?: string;
@@ -1161,6 +1200,14 @@ export const appRuntime = {
     const bp = { ...(existing.brandProfile ?? {}) } as ExtendedBrandProfile;
     if (patch.brandName !== undefined) bp.brandName = patch.brandName.trim();
     if (patch.watermarkUrl !== undefined) bp.watermarkUrl = patch.watermarkUrl;
+    if (patch.niche !== undefined) bp.niche = patch.niche.trim();
+    if (patch.websiteOrShopUrl !== undefined) bp.websiteOrShopUrl = patch.websiteOrShopUrl.trim();
+    if (patch.targetAudience !== undefined) bp.targetAudience = patch.targetAudience.trim();
+    if (patch.watermarkText !== undefined) bp.watermarkText = patch.watermarkText.trim();
+    if (patch.watermarkPosition !== undefined) bp.watermarkPosition = patch.watermarkPosition;
+    if (patch.coverThemeColor !== undefined) bp.coverThemeColor = patch.coverThemeColor;
+    if (patch.defaultHashtags !== undefined) bp.defaultHashtags = patch.defaultHashtags;
+    if (patch.forbiddenTerms !== undefined) bp.forbiddenTerms = patch.forbiddenTerms;
     if (patch.defaultPolicyMode !== undefined) bp.policyMode = patch.defaultPolicyMode;
     if (patch.defaultTone !== undefined) bp.defaultTone = patch.defaultTone;
     if (patch.timezone !== undefined) bp.timezone = patch.timezone;
@@ -1544,6 +1591,10 @@ export const appRuntime = {
       title: corePost.title,
       sourceContent: corePost.baseContent,
       sourceUrl: ext.sourceUrl ?? null,
+      productId: ext.productId ?? null,
+      campaignId: ext.campaignId ?? null,
+      contentFramework: ext.contentFramework ?? 'social_promo',
+      abHooks: ext.abHooks ?? [],
       tone,
       policyMode,
       status: toOmniPostStatus(corePost.status),
@@ -1594,6 +1645,9 @@ export const appRuntime = {
       title: string;
       sourceContent: string;
       sourceUrl?: string | null;
+      productId?: string | null;
+      campaignId?: string | null;
+      contentFramework?: ContentFrameworkId;
       tone?: ToneId;
       policyMode?: PolicyMode;
       mediaAssetIds?: string[];
@@ -1613,11 +1667,44 @@ export const appRuntime = {
     const postId = `post_${crypto.randomUUID()}`;
     const tone: ToneId = input.tone ?? bp.defaultTone ?? 'soft_sell';
     const policyMode: PolicyMode = input.policyMode ?? bp.policyMode ?? 'strict_ecommerce';
+    const frameworkId: ContentFrameworkId = input.contentFramework ?? 'social_promo';
     const channels = input.channels?.length
       ? input.channels
       : (['facebook', 'tiktok'] as ChannelId[]);
     const accounts = await repo.listConnectedAccounts(workspaceId);
     const mediaUrls = input.mediaUrls ?? [];
+
+    let productContext: ProductContentContext | undefined;
+    if (input.productId) {
+      const prod = await repo.findProductById(workspaceId, input.productId);
+      if (prod) {
+        productContext = {
+          name: prod.name,
+          priceVnd: prod.priceVnd,
+          salePriceVnd: prod.salePriceVnd,
+          uspPoints: prod.uspPoints,
+          pros: prod.reviewInsights.pros,
+          cons: prod.reviewInsights.cons,
+          buyerPersona: prod.reviewInsights.buyerPersona || prod.targetAudience,
+          compareTarget: prod.reviewInsights.compareTarget,
+        };
+      }
+    }
+
+    const { coreVariants, abHooks } = await buildAiChannelVariants({
+      workspace: ws,
+      postId,
+      title: input.title.trim(),
+      sourceContent: input.sourceContent.trim(),
+      sourceUrl: input.sourceUrl,
+      tone,
+      policyMode,
+      frameworkId,
+      productContext,
+      channels,
+      accounts,
+      mediaUrls,
+    });
 
     const corePost = await repo.createPost({
       id: postId,
@@ -1635,23 +1722,14 @@ export const appRuntime = {
       createdAt: now,
       updatedAt: now,
       sourceUrl: input.sourceUrl ?? null,
+      productId: input.productId ?? null,
+      campaignId: input.campaignId ?? null,
+      contentFramework: frameworkId,
+      abHooks,
       tone,
       policyMode,
       mediaAssetIds: input.mediaAssetIds ?? [],
     } as CorePost);
-
-    const { coreVariants } = await buildAiChannelVariants({
-      workspace: ws,
-      postId,
-      title: corePost.title,
-      sourceContent: corePost.baseContent,
-      sourceUrl: input.sourceUrl,
-      tone,
-      policyMode,
-      channels,
-      accounts,
-      mediaUrls,
-    });
 
     for (const v of coreVariants) {
       await repo.createChannelVariant(v);
@@ -1668,6 +1746,9 @@ export const appRuntime = {
       title?: string;
       sourceContent?: string;
       sourceUrl?: string | null;
+      productId?: string | null;
+      campaignId?: string | null;
+      contentFramework?: ContentFrameworkId;
       tone?: ToneId;
       policyMode?: PolicyMode;
       status?: 'DRAFT' | 'IN_REVIEW' | 'APPROVED';
@@ -1750,7 +1831,28 @@ export const appRuntime = {
     const accounts = await repo.listConnectedAccounts(workspaceId);
     const now = new Date().toISOString();
 
+    if (patch.mediaUrls !== undefined) {
+      const nextMediaItems = patch.mediaUrls.map((url) => ({
+        url,
+        type: /\.(mp4|mov|webm)(\?|$)/i.test(url) ? ('video' as const) : ('image' as const),
+      }));
+      for (const existing of existingVariants) {
+        if (patch.variants && patch.variants[existing.channel]) continue;
+        await repo.updateChannelVariant(workspaceId, existing.id, {
+          mediaItems: nextMediaItems,
+          updatedAt: now,
+        });
+      }
+    }
+
     if (patch.variants) {
+      const syncedMediaItems =
+        patch.mediaUrls !== undefined
+          ? patch.mediaUrls.map((url) => ({
+              url,
+              type: /\.(mp4|mov|webm)(\?|$)/i.test(url) ? ('video' as const) : ('image' as const),
+            }))
+          : undefined;
       for (const [chKey, vPatch] of Object.entries(patch.variants) as [
         ChannelId,
         NonNullable<typeof patch.variants>[ChannelId],
@@ -1768,6 +1870,7 @@ export const appRuntime = {
           );
           await repo.updateChannelVariant(workspaceId, existing.id, {
             ...(vPatch.accountId !== undefined ? { accountId: vPatch.accountId ?? '' } : {}),
+            ...(syncedMediaItems !== undefined ? { mediaItems: syncedMediaItems } : {}),
             caption: nextCaption,
             ...(vPatch.hashtags !== undefined ? { hashtags: vPatch.hashtags } : {}),
             ...(vPatch.firstComment !== undefined ? { firstComment: vPatch.firstComment } : {}),
@@ -1826,6 +1929,9 @@ export const appRuntime = {
       ...(patch.mediaUrls !== undefined ? { mediaUrls: patch.mediaUrls } : {}),
       ...(patch.status === 'DRAFT' ? { status: 'DRAFT' } : {}),
       ...(patch.sourceUrl !== undefined ? { sourceUrl: patch.sourceUrl } : {}),
+      ...(patch.productId !== undefined ? { productId: patch.productId } : {}),
+      ...(patch.campaignId !== undefined ? { campaignId: patch.campaignId } : {}),
+      ...(patch.contentFramework !== undefined ? { contentFramework: patch.contentFramework } : {}),
       tone,
       policyMode,
       ...(patch.mediaAssetIds !== undefined ? { mediaAssetIds: patch.mediaAssetIds } : {}),
@@ -1854,6 +1960,8 @@ export const appRuntime = {
       channels?: ChannelId[];
       tone?: ToneId;
       policyMode?: PolicyMode;
+      contentFramework?: ContentFrameworkId;
+      productId?: string | null;
     }
   ): Promise<{ post: MasterPost; quota: UsageQuota }> {
     const { repo, quota } = getRuntime();
@@ -1882,6 +1990,26 @@ export const appRuntime = {
     const tone: ToneId = input.tone ?? ext.tone ?? bp.defaultTone ?? 'soft_sell';
     const policyMode: PolicyMode =
       input.policyMode ?? ext.policyMode ?? bp.policyMode ?? 'strict_ecommerce';
+    const frameworkId: ContentFrameworkId =
+      input.contentFramework ?? ext.contentFramework ?? 'social_promo';
+    const effectiveProductId = input.productId !== undefined ? input.productId : ext.productId ?? null;
+
+    let productContext: ProductContentContext | undefined;
+    if (effectiveProductId) {
+      const prod = await repo.findProductById(workspaceId, effectiveProductId);
+      if (prod) {
+        productContext = {
+          name: prod.name,
+          priceVnd: prod.priceVnd,
+          salePriceVnd: prod.salePriceVnd,
+          uspPoints: prod.uspPoints,
+          pros: prod.reviewInsights.pros,
+          cons: prod.reviewInsights.cons,
+          buyerPersona: prod.reviewInsights.buyerPersona || prod.targetAudience,
+          compareTarget: prod.reviewInsights.compareTarget,
+        };
+      }
+    }
 
     const existingVariants = await repo.listChannelVariantsByPost(workspaceId, postId);
     const targetChannels = input.channels?.length
@@ -1891,7 +2019,7 @@ export const appRuntime = {
         : (['facebook', 'tiktok'] as ChannelId[]);
 
     const accounts = await repo.listConnectedAccounts(workspaceId);
-    const { coreVariants } = await buildAiChannelVariants({
+    const { coreVariants, abHooks } = await buildAiChannelVariants({
       workspace: ws,
       postId,
       title: corePost.title,
@@ -1899,6 +2027,8 @@ export const appRuntime = {
       sourceUrl: ext.sourceUrl,
       tone,
       policyMode,
+      frameworkId,
+      productContext,
       channels: targetChannels,
       accounts,
       mediaUrls: corePost.mediaUrls,
@@ -1923,6 +2053,9 @@ export const appRuntime = {
     const updatedCore = await repo.updatePost(workspaceId, postId, {
       tone,
       policyMode,
+      contentFramework: frameworkId,
+      productId: effectiveProductId,
+      abHooks,
       updatedAt: new Date().toISOString(),
     } as Partial<CorePost>);
 
@@ -2742,6 +2875,525 @@ export const appRuntime = {
       aiGenerationsCount: counter?.aiGenerations ?? 0,
       publishedDestinationsCount: destinations.length,
     };
+  },
+
+  // ============================================================================
+  // Kho Sản Phẩm, Chiến Dịch, Link Rút Gọn UTM, Trang Đích & Chỉ Số Hiệu Quả
+  // ============================================================================
+
+  async listProducts(workspaceId: string): Promise<ProductRecord[]> {
+    return getRuntime().repo.listProducts(workspaceId);
+  },
+
+  async createProduct(
+    workspaceId: string,
+    input: {
+      name: string;
+      category?: string;
+      priceVnd?: number;
+      salePriceVnd?: number | null;
+      uspPoints?: string[];
+      targetAudience?: string;
+      pros?: string[];
+      cons?: string[];
+      buyerPersona?: string;
+      compareTarget?: string;
+      destinationUrl?: string | null;
+      affiliateUrl?: string | null;
+      imageUrls?: string[];
+    }
+  ): Promise<ProductRecord> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    const now = new Date().toISOString();
+    const id = `sp_${crypto.randomUUID()}`;
+    const slug = `${slugifyVietnamese(input.name)}-${id.slice(3, 8)}`;
+    return repo.createProduct({
+      id,
+      workspaceId,
+      name: input.name.trim(),
+      slug,
+      category: input.category?.trim() || 'Sản phẩm chủ lực',
+      priceVnd: input.priceVnd ?? 0,
+      salePriceVnd: input.salePriceVnd ?? null,
+      uspPoints: input.uspPoints ?? [],
+      targetAudience: input.targetAudience?.trim() || '',
+      reviewInsights: {
+        pros: input.pros ?? [],
+        cons: input.cons ?? [],
+        buyerPersona: input.buyerPersona?.trim() || input.targetAudience?.trim() || '',
+        compareTarget: input.compareTarget?.trim() || undefined,
+      },
+      destinationUrl: input.destinationUrl ?? null,
+      affiliateUrl: input.affiliateUrl ?? null,
+      imageUrls: input.imageUrls ?? [],
+      status: 'ACTIVE',
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+
+  async updateProduct(
+    workspaceId: string,
+    productId: string,
+    patch: Partial<ProductRecord>
+  ): Promise<ProductRecord> {
+    const updated = await getRuntime().repo.updateProduct(workspaceId, productId, {
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!updated) {
+      throw new StoreError(404, 'PRODUCT_NOT_FOUND', 'Không tìm thấy sản phẩm.');
+    }
+    return updated;
+  },
+
+  async deleteProduct(workspaceId: string, productId: string): Promise<void> {
+    const deleted = await getRuntime().repo.deleteProduct(workspaceId, productId);
+    if (!deleted) {
+      throw new StoreError(404, 'PRODUCT_NOT_FOUND', 'Không tìm thấy sản phẩm.');
+    }
+  },
+
+  async listCampaigns(workspaceId: string): Promise<CampaignRecord[]> {
+    return getRuntime().repo.listCampaigns(workspaceId);
+  },
+
+  async createCampaign(
+    workspaceId: string,
+    input: {
+      productId?: string | null;
+      name: string;
+      goal?: CampaignGoal;
+      utmCampaign?: string;
+      startDate?: string | null;
+      endDate?: string | null;
+    }
+  ): Promise<CampaignRecord> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    const now = new Date().toISOString();
+    const id = `cd_${crypto.randomUUID()}`;
+    return repo.createCampaign({
+      id,
+      workspaceId,
+      productId: input.productId ?? null,
+      name: input.name.trim(),
+      goal: input.goal ?? 'review',
+      utmCampaign: slugifyVietnamese(input.utmCampaign || input.name),
+      startDate: input.startDate ?? null,
+      endDate: input.endDate ?? null,
+      status: 'ACTIVE',
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+
+  async deleteCampaign(workspaceId: string, campaignId: string): Promise<void> {
+    const deleted = await getRuntime().repo.deleteCampaign(workspaceId, campaignId);
+    if (!deleted) {
+      throw new StoreError(404, 'CAMPAIGN_NOT_FOUND', 'Không tìm thấy chiến dịch.');
+    }
+  },
+
+  async listShortLinks(workspaceId: string): Promise<ShortLinkRecord[]> {
+    return getRuntime().repo.listShortLinks(workspaceId);
+  },
+
+  async createShortLink(
+    workspaceId: string,
+    input: {
+      title: string;
+      destinationUrl: string;
+      channel?: ChannelId | null;
+      campaignId?: string | null;
+      productId?: string | null;
+      postId?: string | null;
+      utmSource?: string;
+      utmMedium?: string;
+      utmCampaign?: string;
+      utmContent?: string | null;
+    }
+  ): Promise<ShortLinkRecord> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    const code = `${slugifyVietnamese(input.channel || 'kenh').slice(0, 8)}-${crypto.randomBytes(3).toString('hex')}`;
+    const utmSource = input.utmSource?.trim() || input.channel || 'da-kenh';
+    const utmMedium = input.utmMedium?.trim() || 'social';
+    let resolvedCampaignSlug = input.utmCampaign?.trim();
+    if (!resolvedCampaignSlug && input.campaignId) {
+      const camp = await repo.findCampaignById(workspaceId, input.campaignId);
+      if (camp?.utmCampaign) resolvedCampaignSlug = camp.utmCampaign;
+    }
+    const utmCampaign = slugifyVietnamese(resolvedCampaignSlug || input.title);
+    return repo.createShortLink({
+      id: `lnk_${crypto.randomUUID()}`,
+      workspaceId,
+      campaignId: input.campaignId ?? null,
+      productId: input.productId ?? null,
+      postId: input.postId ?? null,
+      code,
+      title: input.title.trim(),
+      channel: input.channel ?? null,
+      destinationUrl: input.destinationUrl.trim(),
+      utmSource,
+      utmMedium,
+      utmCampaign,
+      utmContent: input.utmContent ?? null,
+      clicksCount: 0,
+      lastClickedAt: null,
+      createdAt: new Date().toISOString(),
+    });
+  },
+
+  async resolveAndTrackShortLink(
+    code: string,
+    meta?: { referrer?: string | null; userAgent?: string | null }
+  ): Promise<{ targetUrl: string; shortLink: ShortLinkRecord } | null> {
+    const { repo } = getRuntime();
+    const link = await repo.findShortLinkByCode(code);
+    if (!link) return null;
+    const now = new Date().toISOString();
+    await repo.recordShortLinkClick({
+      id: `clk_${crypto.randomUUID()}`,
+      shortLinkId: link.id,
+      workspaceId: link.workspaceId,
+      channel: link.channel,
+      referrer: meta?.referrer ?? null,
+      userAgent: meta?.userAgent ?? null,
+      clickedAt: now,
+    });
+    let targetUrl = link.destinationUrl;
+    try {
+      const urlObj = new URL(link.destinationUrl);
+      if (!urlObj.searchParams.has('utm_source')) urlObj.searchParams.set('utm_source', link.utmSource);
+      if (!urlObj.searchParams.has('utm_medium')) urlObj.searchParams.set('utm_medium', link.utmMedium);
+      if (!urlObj.searchParams.has('utm_campaign')) urlObj.searchParams.set('utm_campaign', link.utmCampaign);
+      if (link.utmContent && !urlObj.searchParams.has('utm_content')) {
+        urlObj.searchParams.set('utm_content', link.utmContent);
+      }
+      targetUrl = urlObj.toString();
+    } catch {
+      targetUrl = link.destinationUrl;
+    }
+    return { targetUrl, shortLink: link };
+  },
+
+  async deleteShortLink(workspaceId: string, id: string): Promise<void> {
+    const deleted = await getRuntime().repo.deleteShortLink(workspaceId, id);
+    if (!deleted) {
+      throw new StoreError(404, 'SHORT_LINK_NOT_FOUND', 'Không tìm thấy liên kết rút gọn.');
+    }
+  },
+
+  async listLandingPages(workspaceId: string): Promise<LandingPageRecord[]> {
+    return getRuntime().repo.listLandingPages(workspaceId);
+  },
+
+  async createLandingPage(
+    workspaceId: string,
+    input: {
+      productId?: string | null;
+      campaignId?: string | null;
+      slug?: string;
+      title: string;
+      subtitle?: string;
+      heroImageUrl?: string | null;
+      ctaLabel?: string;
+      ctaUrl: string;
+      themeColor?: string;
+      highlights?: string[];
+      links?: LandingPageLinkItem[];
+      status?: 'DRAFT' | 'PUBLISHED';
+    }
+  ): Promise<LandingPageRecord> {
+    const { repo } = getRuntime();
+    const ws = await repo.findWorkspaceById(workspaceId);
+    if (!ws) throw new StoreError(404, 'WORKSPACE_NOT_FOUND', 'Không tìm thấy không gian làm việc.');
+    const now = new Date().toISOString();
+    const baseSlug = slugifyVietnamese(input.slug || input.title);
+    const existing = await repo.findLandingPageBySlug(baseSlug);
+    const finalSlug = existing
+      ? `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`
+      : baseSlug;
+    return repo.createLandingPage({
+      id: `lp_${crypto.randomUUID()}`,
+      workspaceId,
+      productId: input.productId ?? null,
+      campaignId: input.campaignId ?? null,
+      slug: finalSlug,
+      title: input.title.trim(),
+      subtitle: input.subtitle?.trim() || '',
+      heroImageUrl: input.heroImageUrl ?? null,
+      ctaLabel: input.ctaLabel?.trim() || 'Xem ưu đãi ngay',
+      ctaUrl: input.ctaUrl.trim(),
+      themeColor: input.themeColor?.trim() || '#4f46e5',
+      highlights: input.highlights ?? [],
+      links: input.links ?? [],
+      viewsCount: 0,
+      ctaClicksCount: 0,
+      status: input.status ?? 'PUBLISHED',
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+
+  async getPublicLandingPageBySlug(slug: string, countView = true): Promise<LandingPageRecord | null> {
+    const { repo } = getRuntime();
+    const page = await repo.findLandingPageBySlug(slug);
+    if (!page || page.status !== 'PUBLISHED') return null;
+    if (countView) {
+      await repo.incrementLandingPageCounter(slug, 'views');
+      return { ...page, viewsCount: page.viewsCount + 1 };
+    }
+    return page;
+  },
+
+  async trackLandingPageCtaClick(slug: string): Promise<void> {
+    await getRuntime().repo.incrementLandingPageCounter(slug, 'ctaClicks');
+  },
+
+  async deleteLandingPage(workspaceId: string, id: string): Promise<void> {
+    const deleted = await getRuntime().repo.deleteLandingPage(workspaceId, id);
+    if (!deleted) {
+      throw new StoreError(404, 'LANDING_PAGE_NOT_FOUND', 'Không tìm thấy trang đích.');
+    }
+  },
+
+  async getAnalyticsOverview(workspaceId: string): Promise<{
+    summary: {
+      totalPosts: number;
+      publishedJobs: number;
+      failedJobs: number;
+      totalShortLinkClicks: number;
+      totalLandingViews: number;
+      totalLandingCtaClicks: number;
+      totalViews: number;
+      totalEngagement: number;
+    };
+    byChannel: Array<{
+      channel: ChannelId;
+      publishedJobs: number;
+      failedJobs: number;
+      shortLinkClicks: number;
+      views: number;
+      likes: number;
+      comments: number;
+      shares: number;
+      hasLiveAccount: boolean;
+    }>;
+    shortLinks: ShortLinkRecord[];
+    postMetrics: Array<{
+      postId: string;
+      title: string;
+      status: string;
+      publishedAt: string | null;
+      channels: PostAnalyticsRecord[];
+      shortLinkClicks: number;
+    }>;
+  }> {
+    const { repo } = getRuntime();
+    const [posts, jobs, links, pages, analytics, accounts] = await Promise.all([
+      repo.listPosts(workspaceId),
+      repo.listPublishJobs(workspaceId),
+      repo.listShortLinks(workspaceId),
+      repo.listLandingPages(workspaceId),
+      repo.listPostAnalytics(workspaceId),
+      repo.listConnectedAccounts(workspaceId),
+    ]);
+
+    const channelsList: ChannelId[] = [
+      'facebook',
+      'tiktok',
+      'youtube',
+      'instagram',
+      'threads',
+      'zalo',
+    ];
+
+    const byChannel = channelsList.map((ch) => {
+      const chJobs = jobs.filter((j) => j.channel === ch);
+      const chLinks = links.filter((l) => l.channel === ch);
+      const chMetrics = analytics.filter((a) => a.channel === ch);
+      const hasLiveAccount = accounts.some(
+        (a) => a.channel === ch && a.mode === 'live' && a.status === 'ACTIVE'
+      );
+      return {
+        channel: ch,
+        publishedJobs: chJobs.filter((j) => j.status === 'SUCCEEDED').length,
+        failedJobs: chJobs.filter((j) => j.status === 'FAILED_TERMINAL').length,
+        shortLinkClicks: chLinks.reduce((s, l) => s + l.clicksCount, 0),
+        views: chMetrics.reduce((s, m) => s + m.views, 0),
+        likes: chMetrics.reduce((s, m) => s + m.likes, 0),
+        comments: chMetrics.reduce((s, m) => s + m.comments, 0),
+        shares: chMetrics.reduce((s, m) => s + m.shares, 0),
+        hasLiveAccount,
+      };
+    });
+
+    const totalShortLinkClicks = links.reduce((s, l) => s + l.clicksCount, 0);
+    const totalLandingViews = pages.reduce((s, p) => s + p.viewsCount, 0);
+    const totalLandingCtaClicks = pages.reduce((s, p) => s + p.ctaClicksCount, 0);
+    const totalViews = analytics.reduce((s, m) => s + m.views, 0);
+    const totalEngagement = analytics.reduce((s, m) => s + m.likes + m.comments + m.shares, 0);
+
+    const postMetrics = posts.slice(0, 30).map((p) => {
+      const postLinks = links.filter((l) => l.postId === p.id);
+      return {
+        postId: p.id,
+        title: p.title,
+        status: p.status,
+        publishedAt: p.scheduledAt || p.updatedAt,
+        channels: analytics.filter((a) => a.postId === p.id),
+        shortLinkClicks: postLinks.reduce((s, l) => s + l.clicksCount, 0),
+      };
+    });
+
+    return {
+      summary: {
+        totalPosts: posts.length,
+        publishedJobs: jobs.filter((j) => j.status === 'SUCCEEDED').length,
+        failedJobs: jobs.filter((j) => j.status === 'FAILED_TERMINAL').length,
+        totalShortLinkClicks,
+        totalLandingViews,
+        totalLandingCtaClicks,
+        totalViews,
+        totalEngagement,
+      },
+      byChannel,
+      shortLinks: links,
+      postMetrics,
+    };
+  },
+
+  async syncLiveChannelAnalytics(workspaceId: string): Promise<{
+    syncedCount: number;
+    skippedReason?: string;
+    details: string[];
+  }> {
+    const { repo, vault } = getRuntime();
+    const [accounts, jobs, links] = await Promise.all([
+      repo.listConnectedAccounts(workspaceId),
+      repo.listPublishJobs(workspaceId, 'SUCCEEDED'),
+      repo.listShortLinks(workspaceId),
+    ]);
+
+    const liveAccounts = accounts.filter((a) => a.mode === 'live' && a.status === 'ACTIVE');
+    const details: string[] = [];
+    let syncedCount = 0;
+    const now = new Date().toISOString();
+
+    for (const job of jobs) {
+      const postClicks = links
+        .filter((l) => l.postId === job.postId && (!l.channel || l.channel === job.channel))
+        .reduce((s, l) => s + l.clicksCount, 0);
+
+      const liveAcc = liveAccounts.find((a) => a.id === job.accountId && a.channel === job.channel);
+      if (!liveAcc || !job.externalPostId) {
+        if (postClicks > 0) {
+          await repo.upsertPostAnalytics({
+            id: `ana_${job.postId}_${job.channel}`,
+            workspaceId,
+            postId: job.postId,
+            channel: job.channel,
+            externalPostId: job.externalPostId,
+            views: 0,
+            likes: 0,
+            comments: 0,
+            shares: 0,
+            clicks: postClicks,
+            sourceMode: 'utm_tracked',
+            syncedAt: now,
+          });
+          syncedCount += 1;
+        }
+        continue;
+      }
+
+      try {
+        const accessToken = vault.decrypt(liveAcc.encryptedAccessToken, workspaceId);
+        if (job.channel === 'youtube') {
+          const url = `https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${encodeURIComponent(job.externalPostId)}`;
+          const res = await fetch(url, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (res.ok) {
+            const json = (await res.json()) as {
+              items?: Array<{
+                statistics?: {
+                  viewCount?: string;
+                  likeCount?: string;
+                  commentCount?: string;
+                };
+              }>;
+            };
+            const st = json.items?.[0]?.statistics;
+            if (st) {
+              await repo.upsertPostAnalytics({
+                id: `ana_${job.postId}_youtube`,
+                workspaceId,
+                postId: job.postId,
+                channel: 'youtube',
+                externalPostId: job.externalPostId,
+                views: Number(st.viewCount ?? 0),
+                likes: Number(st.likeCount ?? 0),
+                comments: Number(st.commentCount ?? 0),
+                shares: 0,
+                clicks: postClicks,
+                sourceMode: 'oauth_live',
+                syncedAt: now,
+              });
+              syncedCount += 1;
+              details.push(`YouTube (${job.externalPostId}): đồng bộ thành công.`);
+            }
+          } else {
+            details.push(`YouTube (${job.externalPostId}): HTTP ${res.status}.`);
+          }
+        } else if (job.channel === 'facebook') {
+          const url = `https://graph.facebook.com/v20.0/${encodeURIComponent(job.externalPostId)}?fields=shares,comments.summary(true),reactions.summary(true)&access_token=${encodeURIComponent(accessToken)}`;
+          const res = await fetch(url);
+          if (res.ok) {
+            const json = (await res.json()) as {
+              shares?: { count?: number };
+              comments?: { summary?: { total_count?: number } };
+              reactions?: { summary?: { total_count?: number } };
+            };
+            await repo.upsertPostAnalytics({
+              id: `ana_${job.postId}_facebook`,
+              workspaceId,
+              postId: job.postId,
+              channel: 'facebook',
+              externalPostId: job.externalPostId,
+              views: 0,
+              likes: Number(json.reactions?.summary?.total_count ?? 0),
+              comments: Number(json.comments?.summary?.total_count ?? 0),
+              shares: Number(json.shares?.count ?? 0),
+              clicks: postClicks,
+              sourceMode: 'oauth_live',
+              syncedAt: now,
+            });
+            syncedCount += 1;
+            details.push(`Facebook (${job.externalPostId}): đồng bộ thành công.`);
+          } else {
+            details.push(`Facebook (${job.externalPostId}): HTTP ${res.status}.`);
+          }
+        }
+      } catch (err) {
+        details.push(
+          `${job.channel} (${job.externalPostId}): ${err instanceof Error ? err.message : 'Lỗi kết nối API'}`
+        );
+      }
+    }
+
+    const skippedReason =
+      liveAccounts.length === 0
+        ? 'Chưa có kênh nào kết nối OAuth Thực tế (chế độ Chạy thử không có số liệu mạng xã hội; hệ thống vẫn ghi nhận lượt click Link Rút Gọn/UTM thật).'
+        : undefined;
+
+    return { syncedCount, skippedReason, details };
   },
 };
 

@@ -1,6 +1,7 @@
 import {
   ChannelId,
   CHANNEL_IDS,
+  ContentFrameworkId,
   PolicyMode,
   ToneId,
   WorkspaceBrandContext,
@@ -8,6 +9,7 @@ import {
 } from '../types';
 import {
   ANTI_AI_HUMANIZER,
+  CONTENT_FRAMEWORKS,
   getPlatformSeoRule,
   getPlatformVoiceAdapter,
   getTonePreset,
@@ -95,13 +97,32 @@ export interface GeneratedChannelVariant {
   policyCheck: PolicyGuardResult;
 }
 
+export interface AbHookItem {
+  id: string;
+  angle: string;
+  hookText: string;
+}
+
+export interface ProductContentContext {
+  name?: string;
+  priceVnd?: number;
+  salePriceVnd?: number | null;
+  uspPoints?: string[];
+  pros?: string[];
+  cons?: string[];
+  buyerPersona?: string;
+  compareTarget?: string;
+}
+
 export interface MultiChannelGenerationResult {
   workspaceId: string;
   brandName: string;
   toneId: ToneId;
   toneLabel: string;
+  frameworkId: ContentFrameworkId;
   providerMode: 'llm' | 'deterministic_fallback';
   extractedFacts: ExtractedFacts;
+  abHooks: AbHookItem[];
   plans: Record<ChannelId, SeoPolicyPlan>;
   variants: Record<ChannelId, GeneratedChannelVariant>;
   usageTokens: UsageTokens;
@@ -128,6 +149,8 @@ export interface GenerateContentInput {
   rawInput: string;
   workspaceBrandContext: WorkspaceBrandContext;
   toneId?: ToneId;
+  frameworkId?: ContentFrameworkId;
+  productContext?: ProductContentContext;
   platforms?: ChannelId[];
   policyModeOverride?: PolicyMode;
   isCommerce?: boolean;
@@ -681,15 +704,121 @@ export function runPolishPass(
   };
 }
 
+export function generateAbHooks(
+  extracted: ExtractedFacts,
+  frameworkId: ContentFrameworkId,
+  brandContext: WorkspaceBrandContext,
+  policyMode: PolicyMode,
+  productContext?: ProductContentContext
+): AbHookItem[] {
+  const keyword = productContext?.name?.trim() || extracted.primary_keyword || extracted.core_topic;
+  const priceTag = extracted.price_or_offer ? ` (${extracted.price_or_offer})` : '';
+  const firstFact = extracted.facts[0] ?? extracted.core_topic;
+  const persona = productContext?.buyerPersona?.trim() || extracted.target_audience || 'người dùng thực tế';
+
+  const rawOptions: { angle: string; text: string }[] = [
+    {
+      angle: 'Góc Nỗi Đau & Tình Huống',
+      text:
+        frameworkId === 'pr_article'
+          ? `[Tin mới từ ${brandContext.brandName}] Giải pháp cho ${persona} với ${keyword}${priceTag}: ${firstFact}`
+          : `Nếu bạn đang tìm giải pháp gọn nhẹ cho ${persona}, hãy xem qua ${keyword}${priceTag}.`,
+    },
+    {
+      angle: 'Góc Số Liệu & Trải Nghiệm Thật',
+      text: `Trải nghiệm thực tế ${keyword}${priceTag}: ${firstFact.slice(0, 95)}`,
+    },
+    {
+      angle: 'Góc Phản Biện & Chọn Lọc',
+      text:
+        frameworkId === 'comparison_ab' && productContext?.compareTarget
+          ? `Đặt lên bàn cân ${keyword} và ${productContext.compareTarget}: đâu là điểm đáng tiền cho ${persona}?`
+          : `Nói thẳng về ${keyword}${priceTag}: ai nên dùng và điểm gì cần cân nhắc trước khi mua?`,
+    },
+  ];
+
+  return rawOptions.map((opt, idx) => {
+    const check = evaluatePolicyGuard(opt.text, {
+      mode: policyMode,
+      platform: 'facebook',
+      bannedCustomTerms: brandContext.bannedCustomTerms,
+    });
+    return {
+      id: `hook_${idx + 1}`,
+      angle: opt.angle,
+      hookText: scrubAiCliches(check.sanitizedText).trim(),
+    };
+  });
+}
+
+function buildFrameworkBody(
+  frameworkId: ContentFrameworkId,
+  extracted: ExtractedFacts,
+  cleanFacts: string[],
+  cta: string,
+  hook: string,
+  brandContext: WorkspaceBrandContext,
+  productContext?: ProductContentContext
+): { body: string; script?: string } {
+  const baseBody = cleanFacts.join('. ').replace(/\.{2,}/g, '.');
+  const name = productContext?.name?.trim() || extracted.primary_keyword;
+  const pros = (productContext?.pros?.length ? productContext.pros : productContext?.uspPoints ?? cleanFacts.slice(0, 2)).filter(Boolean);
+  const cons = (productContext?.cons ?? []).filter(Boolean);
+  const persona = productContext?.buyerPersona?.trim() || extracted.target_audience || 'người cần hiệu quả thực tế';
+
+  if (frameworkId === 'pr_article') {
+    const sapo = `${brandContext.brandName} giới thiệu ${name}${extracted.price_or_offer ? ` (mức giá tham khảo ${extracted.price_or_offer})` : ''} hướng tới ${persona}.`;
+    const points = pros.length > 0 ? pros.map((p) => `- ${p}`).join('\n') : `- ${baseBody}`;
+    return {
+      body: `${hook}\n\n${sapo}\n\nGiá trị nổi bật:\n${points}\n\n${cta}`,
+    };
+  }
+
+  if (frameworkId === 'product_review') {
+    const prosText = pros.length > 0 ? pros.map((p) => `+ ${p}`).join('\n') : `+ ${cleanFacts[0] ?? baseBody}`;
+    const consText =
+      cons.length > 0
+        ? cons.map((c) => `- ${c}`).join('\n')
+        : `- Phù hợp nhất với ${persona}; nên đọc kỹ hướng dẫn trước khi dùng.`;
+    return {
+      body: `${hook}\n\n[Ưu điểm thực tế]\n${prosText}\n\n[Điểm cần cân nhắc]\n${consText}\n\n[Chốt lại]: Hợp với ${persona}. ${cta}`,
+    };
+  }
+
+  if (frameworkId === 'comparison_ab') {
+    const target = productContext?.compareTarget?.trim() || 'phương án phổ thông cùng tầm giá';
+    const diff = pros[0] ?? cleanFacts[0] ?? baseBody;
+    return {
+      body: `${hook}\n\nSo với ${target}:\n• Điểm khác biệt của ${name}: ${diff}\n• Mức chi phí: ${extracted.price_or_offer || 'tối ưu theo nhu cầu sử dụng'}\n• Phù hợp cho: ${persona}\n\n${cta}`,
+    };
+  }
+
+  if (frameworkId === 'video_script_3s') {
+    const demo = pros[0] ?? cleanFacts[0] ?? baseBody;
+    const script = `[0-3s Hook]: ${hook}\n[3-15s Demo]: Quay cận cảnh ${name} — ${demo}\n[15-25s Chốt & CTA]: ${extracted.price_or_offer ? `Giá ${extracted.price_or_offer}. ` : ''}${cta}`;
+    return {
+      body: `${hook}\n\n${demo}${extracted.price_or_offer ? ` (${extracted.price_or_offer})` : ''}.\n\n${cta}`,
+      script,
+    };
+  }
+
+  return { body: `${hook}\n\n${baseBody}\n\n${cta}` };
+}
+
 export function runLayer3DeterministicFallback(
   extracted: ExtractedFacts,
   plan: SeoPolicyPlan,
   toneId: ToneId,
-  brandContext: WorkspaceBrandContext
+  brandContext: WorkspaceBrandContext,
+  options?: {
+    frameworkId?: ContentFrameworkId;
+    productContext?: ProductContentContext;
+  }
 ): GeneratedChannelVariant {
   const tone = getTonePreset(toneId);
   const voiceAdapter = getPlatformVoiceAdapter(plan.platform);
   const pronouns = brandContext.defaultPronouns ?? tone.default_pronouns;
+  const frameworkId: ContentFrameworkId = options?.frameworkId ?? 'social_promo';
 
   const cleanFacts = extracted.facts
     .map((f) =>
@@ -711,32 +840,54 @@ export function runLayer3DeterministicFallback(
   let script: string | undefined;
   let titleOrCover: string | undefined = plan.extra_seo_fields.title_or_cover;
 
+  if (frameworkId !== 'social_promo') {
+    const built = buildFrameworkBody(
+      frameworkId,
+      extracted,
+      cleanFacts,
+      cta,
+      hook,
+      brandContext,
+      options?.productContext
+    );
+    rawDraft = built.body;
+    script = built.script;
+  }
+
   if (plan.platform === 'tiktok') {
     const spokenLead = `${hook} ${bodyFactText}`;
-    script = `[0-3s]: ${hook}\n[3-15s]: ${bodyFactText}\n[15-20s]: ${cta}`;
+    script = script ?? `[0-3s]: ${hook}\n[3-15s]: ${bodyFactText}\n[15-20s]: ${cta}`;
     rawDraft = `${extracted.primary_keyword}${extracted.price_or_offer ? ` giá ${extracted.price_or_offer}` : ''} — ${cleanFacts[0] ?? extracted.core_topic}. ${cta}`;
     if (rawDraft.length > 220) {
       rawDraft = `${extracted.primary_keyword}${extracted.price_or_offer ? ` (${extracted.price_or_offer})` : ''}. ${cleanFacts[0]?.slice(0, 110) ?? ''}. ${cta}`;
     }
     void spokenLead;
   } else if (plan.platform === 'youtube_shorts') {
-    script = `[0-3s]: ${hook}\n[3-15s]: ${bodyFactText}\n[15-20s]: ${cta}`;
-    rawDraft = `${extracted.primary_keyword}: ${bodyFactText}. ${cta} (${brandContext.brandName})`;
+    script = script ?? `[0-3s]: ${hook}\n[3-15s]: ${bodyFactText}\n[15-20s]: ${cta}`;
+    if (!rawDraft) {
+      rawDraft = `${extracted.primary_keyword}: ${bodyFactText}. ${cta} (${brandContext.brandName})`;
+    }
     if (titleOrCover && titleOrCover.length > 60) {
       titleOrCover = titleOrCover.slice(0, 57).trimEnd() + '...';
     }
   } else if (plan.platform === 'zalo') {
-    rawDraft = `${hook}\n\n${bodyFactText}${extracted.price_or_offer && !bodyFactText.includes(extracted.price_or_offer) ? ` Giá ${extracted.price_or_offer}.` : ''}\n\n${cta}`;
+    if (!rawDraft) {
+      rawDraft = `${hook}\n\n${bodyFactText}${extracted.price_or_offer && !bodyFactText.includes(extracted.price_or_offer) ? ` Giá ${extracted.price_or_offer}.` : ''}\n\n${cta}`;
+    }
   } else if (plan.platform === 'threads') {
     // Keep conversational, single flow without industrial bullets
     rawDraft = `${hook} ${bodyFactText} ${cta}`;
   } else if (plan.platform === 'instagram') {
-    const shortHook = hook.length > 88 ? hook.slice(0, 85).trimEnd() + '...' : hook;
-    rawDraft = `${shortHook}\n\n${bodyFactText}\n\n${cta}`;
+    if (!rawDraft) {
+      const shortHook = hook.length > 88 ? hook.slice(0, 85).trimEnd() + '...' : hook;
+      rawDraft = `${shortHook}\n\n${bodyFactText}\n\n${cta}`;
+    }
   } else {
     // Facebook
-    const fbHook = hook.length > 118 ? hook.slice(0, 115).trimEnd() + '...' : hook;
-    rawDraft = `${fbHook}\n\n${bodyFactText}\n\n${cta}`;
+    if (!rawDraft) {
+      const fbHook = hook.length > 118 ? hook.slice(0, 115).trimEnd() + '...' : hook;
+      rawDraft = `${fbHook}\n\n${bodyFactText}\n\n${cta}`;
+    }
   }
 
   // Ensure brandName is represented when relevant (especially for brand context isolation tests)
@@ -888,6 +1039,7 @@ export async function generateMultiChannelContent(
   );
   const toneId: ToneId =
     input.toneId ?? brandContext.defaultTone ?? 'soft_sell';
+  const frameworkId: ContentFrameworkId = input.frameworkId ?? 'social_promo';
   const targetPlatforms: ChannelId[] = input.platforms?.length
     ? input.platforms
     : [...CHANNEL_IDS];
@@ -956,9 +1108,10 @@ export async function generateMultiChannelContent(
     if (completer && providerMode === 'llm') {
       try {
         const tone = getTonePreset(toneId);
+        const fwSpec = CONTENT_FRAMEWORKS[frameworkId];
         const l3Res = await completer({
-          systemPrompt: `Viết bài ${platform} cho thương hiệu ${brandContext.brandName} theo giọng ${tone.name}. Trả JSON {titleOrCover, hook, script, content, hashtags}.`,
-          userPrompt: JSON.stringify({ extractedFacts, plan, brandContext }),
+          systemPrompt: `Viết bài ${platform} cho thương hiệu ${brandContext.brandName} theo giọng ${tone.name} và khung ${fwSpec.label} (${fwSpec.shortDesc}). Trả JSON {titleOrCover, hook, script, content, hashtags}.`,
+          userPrompt: JSON.stringify({ extractedFacts, plan, brandContext, frameworkId, productContext: input.productContext }),
         });
         const parsed = JSON.parse(l3Res.text) as Partial<GeneratedChannelVariant>;
         if (parsed.content) {
@@ -1018,7 +1171,8 @@ export async function generateMultiChannelContent(
         extractedFacts,
         plan,
         toneId,
-        brandContext
+        brandContext,
+        { frameworkId, productContext: input.productContext }
       );
       totalCompletionTokens += estimateTokens(variant.content + (variant.script ?? ''));
     }
@@ -1026,13 +1180,27 @@ export async function generateMultiChannelContent(
     variants[platform] = variant;
   }
 
+  const effectivePolicyMode: PolicyMode =
+    input.policyModeOverride ??
+    brandContext.defaultPolicyMode ??
+    'strict_ecommerce';
+  const abHooks = generateAbHooks(
+    extractedFacts,
+    frameworkId,
+    brandContext,
+    effectivePolicyMode,
+    input.productContext
+  );
+
   return {
     workspaceId: brandContext.workspaceId,
     brandName: brandContext.brandName,
     toneId,
     toneLabel: TONE_LABELS[toneId],
+    frameworkId,
     providerMode,
     extractedFacts,
+    abHooks,
     plans,
     variants,
     usageTokens: {

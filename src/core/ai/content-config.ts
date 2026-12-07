@@ -1,4 +1,44 @@
-import type { ChannelId, PolicyMode, ToneId } from '../types';
+import type { ChannelId, ContentFrameworkId, PolicyMode, ToneId } from '../types';
+
+export interface ContentFrameworkSpec {
+  id: ContentFrameworkId;
+  label: string;
+  shortDesc: string;
+  sections: string[];
+}
+
+export const CONTENT_FRAMEWORKS: Record<ContentFrameworkId, ContentFrameworkSpec> = {
+  social_promo: {
+    id: 'social_promo',
+    label: 'Bán hàng & Chia sẻ MXH',
+    shortDesc: 'Mở đầu bắt đúng vấn đề → Nêu lợi ích chính → Kêu gọi hành động tự nhiên.',
+    sections: ['Hook 2 dòng đầu', 'Lợi ích & Số liệu gốc', 'CTA tương tác'],
+  },
+  pr_article: {
+    id: 'pr_article',
+    label: 'Bài PR / Thông cáo (5W1H)',
+    shortDesc: 'Cấu trúc báo chí chuẩn mực: Sự kiện/Vấn đề → Giải pháp & Bằng chứng → Tầm nhìn & Liên hệ.',
+    sections: ['Tiêu đề báo chí', 'Sapo 5W1H', 'Giá trị thực chứng', 'Thông tin thương hiệu'],
+  },
+  product_review: {
+    id: 'product_review',
+    label: 'Review SP (Ưu – Nhược – Chốt)',
+    shortDesc: 'Đánh giá công tâm tăng độ tin cậy: Trải nghiệm thật → Ưu điểm → Lưu ý/Nhược điểm → Ai nên mua.',
+    sections: ['Cảm nhận thực tế', 'Điểm ưng ý (Ưu)', 'Điểm cần cân nhắc (Nhược)', 'Đối tượng phù hợp'],
+  },
+  comparison_ab: {
+    id: 'comparison_ab',
+    label: 'So sánh A vs B',
+    shortDesc: 'Đặt lên bàn cân với lựa chọn phổ thông để làm rõ điểm đáng tiền của sản phẩm.',
+    sections: ['Bài toán lựa chọn', 'Khác biệt cốt lõi', 'Tối ưu chi phí/hiệu quả', 'Khuyên chọn'],
+  },
+  video_script_3s: {
+    id: 'video_script_3s',
+    label: 'Kịch bản Video 3s Hook',
+    shortDesc: 'Chia phân cảnh quay rõ ràng: 0–3s giữ chân → 3–15s Demo thật → 15–25s Chốt ưu đãi.',
+    sections: ['[0–3s] Hook hình & lời', '[3–15s] Demo cận cảnh', '[15–25s] Giá trị & CTA'],
+  },
+};
 
 export interface PlatformSeoRule {
   search_intent: string;

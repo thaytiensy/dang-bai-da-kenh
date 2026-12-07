@@ -2,7 +2,6 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bot,
   CheckCircle2,
   Copy,
   Download,
@@ -17,13 +16,16 @@ import type {
   ChannelId,
   ChannelValidationResult,
   ChannelVariant,
+  ContentFrameworkId,
   MediaAsset,
   PolicyMode,
   ToneId,
   Workspace,
 } from '@/types/saas';
-import type { MasterPost } from '@/types/omni';
+import type { AbHookOption, MasterPost } from '@/types/omni';
+import type { CampaignRecord, ProductRecord } from '@/core/types/backend';
 import type { QuickPostPackOutput } from '@/core/export/quick-post-pack';
+import type { ProductToStudioDraft } from '@/components/ui/products/ProductsCampaignsView';
 import {
   applyAllSafeReplacements,
   applySingleReplacement,
@@ -40,7 +42,6 @@ import {
 } from '@/utils/quickPostPack';
 import { StudioEditorPane } from './StudioEditorPane';
 import { LivePreviewPane } from './LivePreviewPane';
-import { AppBuilderWorkspace } from '@/components/ui/app-builder/AppBuilderWorkspace';
 
 const ALL_CHANNELS: ChannelId[] = [
   'facebook',
@@ -58,7 +59,11 @@ export interface StudioDraftPayload {
   cta: string;
   tone: ToneId;
   policyMode: PolicyMode;
+  contentFramework?: ContentFrameworkId;
+  productId?: string | null;
+  campaignId?: string | null;
   media: MediaAsset | null;
+  mediaItems?: MediaAsset[];
   variants: Record<ChannelId, ChannelVariant>;
 }
 
@@ -71,6 +76,10 @@ export interface StudioExternalCommand {
 interface ContentStudioViewProps {
   workspace: Workspace;
   posts?: MasterPost[];
+  products?: ProductRecord[];
+  campaigns?: CampaignRecord[];
+  pendingProductDraft?: ProductToStudioDraft | null;
+  onClearPendingProductDraft?: () => void;
   activePost?: MasterPost | null;
   selectedPostId?: string | null;
   externalCommand?: StudioExternalCommand | null;
@@ -85,7 +94,8 @@ interface ContentStudioViewProps {
   ) => Promise<{ assetId: string; publicUrl: string } | null>;
   onAttachMediaToPost?: (
     payload: StudioDraftPayload,
-    media: MediaAsset
+    media: MediaAsset,
+    allMediaItems?: MediaAsset[]
   ) => Promise<string | null>;
   onSchedulePost: (
     payload: StudioDraftPayload,
@@ -153,6 +163,10 @@ function mapOmniVariantsToUi(
 export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   workspace,
   posts = [],
+  products = [],
+  campaigns = [],
+  pendingProductDraft = null,
+  onClearPendingProductDraft,
   activePost,
   selectedPostId,
   externalCommand = null,
@@ -185,6 +199,17 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     activePost?.policyMode ?? 'strict_ecommerce'
   );
   const [tone, setTone] = useState<ToneId>(activePost?.tone ?? 'soft_sell');
+  const [contentFramework, setContentFramework] = useState<ContentFrameworkId>(
+    activePost?.contentFramework ?? 'social_promo'
+  );
+  const [abHooks, setAbHooks] = useState<AbHookOption[]>(activePost?.abHooks ?? []);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(
+    activePost?.productId ?? null
+  );
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(
+    activePost?.campaignId ?? null
+  );
+  const [mediaItems, setMediaItems] = useState<MediaAsset[]>([]);
   const [media, setMedia] = useState<MediaAsset | null>(null);
   const [activeChannel, setActiveChannel] = useState<ChannelId>('tiktok');
   const [aiGenerating, setAiGenerating] = useState(false);
@@ -194,7 +219,6 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
   const [quickPackLoading, setQuickPackLoading] = useState(false);
   const [serverQuickPack, setServerQuickPack] = useState<QuickPostPackOutput | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-  const [appBuilderOpen, setAppBuilderOpen] = useState(false);
 
   const [variants, setVariants] = useState<Record<ChannelId, ChannelVariant>>(() => {
     const base = generateSixChannelVariants({
@@ -224,6 +248,10 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     setCta(defaultCta);
     setTone(nextTone);
     setPolicyMode(nextPolicy);
+    setContentFramework(activePost?.contentFramework ?? 'social_promo');
+    setAbHooks(activePost?.abHooks ?? []);
+    setSelectedProductId(activePost?.productId ?? null);
+    setSelectedCampaignId(activePost?.campaignId ?? null);
 
     const base = generateSixChannelVariants({
       masterTitle: nextTitle,
@@ -235,18 +263,15 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     });
     setVariants(activePost ? mapOmniVariantsToUi(activePost, workspace, base) : base);
     if (activePost?.mediaUrls?.length) {
-      const savedUrl = activePost.mediaUrls[0]!;
-      const savedId = activePost.mediaAssetIds?.[0] || `tep-${activePost.id.slice(0, 8)}`;
-      setMedia((prev) => {
-        if (prev && prev.id === savedId && prev.url === savedUrl) {
-          return prev;
-        }
+      const hydratedItems: MediaAsset[] = activePost.mediaUrls.map((savedUrl, idx) => {
+        const savedId = activePost.mediaAssetIds?.[idx] || `tep-${activePost.id.slice(0, 8)}-${idx}`;
         const isVid = /\.(mp4|mov|webm)(\?|$)/i.test(savedUrl);
         return {
           id: savedId,
-          name: savedUrl.split('/').pop()?.split('?')[0] || 'Tệp phương tiện đã lưu',
+          name: savedUrl.split('/').pop()?.split('?')[0] || `Tệp ${idx + 1}`,
           kind: isVid ? 'video' : 'image',
           url: savedUrl,
+          previewUrl: savedUrl,
           width: 1080,
           height: 1920,
           durationSec: isVid ? 35 : undefined,
@@ -258,8 +283,42 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
           watermarkApplied: true,
         };
       });
+      setMediaItems(hydratedItems);
+      setMedia(hydratedItems[0] ?? null);
+    } else {
+      setMediaItems([]);
+      setMedia(null);
     }
   }, [workspace.id, activePost?.id, selectedPostId]);
+
+  useEffect(() => {
+    if (!pendingProductDraft) return;
+    setEditingPostId(null);
+    setSelectedProductId(pendingProductDraft.productId);
+    setSelectedCampaignId(pendingProductDraft.campaignId ?? null);
+    setContentFramework(pendingProductDraft.frameworkId);
+    setMasterTitle(pendingProductDraft.title);
+    setMasterContent(pendingProductDraft.sourceContent);
+    setCta(pendingProductDraft.cta);
+    const items: MediaAsset[] = (pendingProductDraft.imageUrls ?? []).map((url, idx) => ({
+      id: `sp-img-${idx}-${Date.now()}`,
+      name: url.split('/').pop()?.split('?')[0] || `Anh-SP-${idx + 1}.jpg`,
+      kind: 'image',
+      url,
+      previewUrl: url,
+      width: 1080,
+      height: 1080,
+      aspectLabel: '1:1',
+      cropMode: 'smart_focus',
+      manualFocusX: 50,
+      manualFocusY: 50,
+      coverApplied: true,
+      watermarkApplied: true,
+    }));
+    setMediaItems(items);
+    setMedia(items[0] ?? null);
+    onClearPendingProductDraft?.();
+  }, [pendingProductDraft, onClearPendingProductDraft]);
 
   useEffect(() => {
     if (!externalCommand || externalCommand.id === lastHandledCmdIdRef.current) {
@@ -314,12 +373,92 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     cta,
     tone,
     policyMode,
+    contentFramework,
+    productId: selectedProductId,
+    campaignId: selectedCampaignId,
     media,
+    mediaItems,
     variants,
   });
 
   const handleSelectMediaWithPresign = (nextMedia: MediaAsset | null) => {
     setMedia(nextMedia);
+    if (nextMedia === null) {
+      setMediaItems([]);
+    } else if (!mediaItems.some((m) => m.id === nextMedia.id)) {
+      setMediaItems((prev) => [...prev, nextMedia]);
+    }
+  };
+
+  const handleRemoveMediaAt = (index: number) => {
+    setMediaItems((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      setMedia(next[0] ?? null);
+      return next;
+    });
+  };
+
+  const handleMoveMedia = (index: number, direction: -1 | 1) => {
+    setMediaItems((prev) => {
+      const target = index + direction;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(target, 0, moved!);
+      setMedia(copy[0] ?? null);
+      return copy;
+    });
+  };
+
+  const handleUploadLocalFiles = async (fileList: FileList) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    const cropMode = media?.cropMode ?? 'smart_focus';
+    setMediaUploading(true);
+    try {
+      const uploadedItems: MediaAsset[] = [];
+      for (const file of files) {
+        const isVideo = file.type.startsWith('video/');
+        const uploaded = await onUploadMedia(file, cropMode);
+        if (!uploaded) continue;
+        uploadedItems.push({
+          id: uploaded.assetId,
+          name: file.name,
+          kind: isVideo ? 'video' : 'image',
+          url: uploaded.publicUrl,
+          previewUrl: uploaded.publicUrl,
+          width: 1080,
+          height: 1920,
+          durationSec: isVideo ? 35 : undefined,
+          aspectLabel: '9:16',
+          cropMode,
+          manualFocusX: 50,
+          manualFocusY: 50,
+          coverApplied: true,
+          watermarkApplied: true,
+        });
+      }
+      if (uploadedItems.length === 0) return;
+      const combined = [...mediaItems, ...uploadedItems];
+      setMediaItems(combined);
+      setMedia(combined[0] ?? uploadedItems[0]!);
+      if (onAttachMediaToPost) {
+        const persistedPostId = await onAttachMediaToPost(
+          { ...currentPayload(), media: combined[0]!, mediaItems: combined },
+          combined[0]!,
+          combined
+        );
+        if (persistedPostId) {
+          setEditingPostId(persistedPostId);
+        }
+      }
+      onToast(
+        `Đã tải lên ${uploadedItems.length} tệp lên Vercel Blob (${combined.length} tệp trong album bài viết).`,
+        'success'
+      );
+    } finally {
+      setMediaUploading(false);
+    }
   };
 
   const handleUploadLocalFile = async (file: File) => {
@@ -348,9 +487,15 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         coverApplied: true,
         watermarkApplied: true,
       };
+      const combined = [...mediaItems, nextMedia];
+      setMediaItems(combined);
       setMedia(nextMedia);
       if (onAttachMediaToPost) {
-        const persistedPostId = await onAttachMediaToPost(currentPayload(), nextMedia);
+        const persistedPostId = await onAttachMediaToPost(
+          { ...currentPayload(), media: nextMedia, mediaItems: combined },
+          nextMedia,
+          combined
+        );
         if (persistedPostId) {
           setEditingPostId(persistedPostId);
         }
@@ -364,16 +509,99 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
     }
   };
 
+  const handleSelectProductFromDropdown = (productId: string | null) => {
+    setSelectedProductId(productId);
+    if (!productId) return;
+    const prod = products.find((p) => p.id === productId);
+    if (!prod) return;
+    const priceLabel = prod.salePriceVnd
+      ? `${new Intl.NumberFormat('vi-VN').format(prod.salePriceVnd)}đ`
+      : prod.priceVnd > 0
+        ? `${new Intl.NumberFormat('vi-VN').format(prod.priceVnd)}đ`
+        : '';
+    setMasterTitle(
+      priceLabel ? `${prod.name} (${priceLabel})` : prod.name
+    );
+    const bodyParts = [
+      prod.uspPoints.length > 0 ? prod.uspPoints.map((u) => `• ${u}`).join('\n') : '',
+      prod.reviewInsights.pros.length > 0
+        ? `Ưu điểm thực tế: ${prod.reviewInsights.pros.join('; ')}`
+        : '',
+      prod.reviewInsights.cons.length > 0
+        ? `Lưu ý: ${prod.reviewInsights.cons.join('; ')}`
+        : '',
+      prod.targetAudience ? `Phù hợp với: ${prod.targetAudience}` : '',
+    ].filter(Boolean);
+    if (bodyParts.length > 0) {
+      setMasterContent(bodyParts.join('\n\n'));
+    }
+    if (prod.imageUrls.length > 0 && mediaItems.length === 0) {
+      const items: MediaAsset[] = prod.imageUrls.map((url, idx) => ({
+        id: `sp-${prod.id.slice(0, 6)}-${idx}`,
+        name: `Anh-SP-${idx + 1}.jpg`,
+        kind: 'image',
+        url,
+        previewUrl: url,
+        width: 1080,
+        height: 1080,
+        aspectLabel: '1:1',
+        cropMode: 'smart_focus',
+        manualFocusX: 50,
+        manualFocusY: 50,
+        coverApplied: true,
+        watermarkApplied: true,
+      }));
+      setMediaItems(items);
+      setMedia(items[0] ?? null);
+    }
+    onToast(`Đã nạp thông số & góc review của "${prod.name}".`, 'info');
+  };
+
+  const handleCreateQuickUtm = async (destUrl: string, channel: ChannelId) => {
+    const camp = campaigns.find((c) => c.id === selectedCampaignId);
+    const res = await fetch('/api/v1/short-links', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-workspace-id': workspace.id,
+      },
+      credentials: 'include',
+      body: JSON.stringify({
+        title: masterTitle.slice(0, 80) || 'Link bài viết đa kênh',
+        destinationUrl: destUrl,
+        channel,
+        campaignId: selectedCampaignId,
+        productId: selectedProductId,
+        postId: editingPostId,
+        utmSource: channel,
+        utmMedium: 'social',
+        utmCampaign: camp?.utmCampaign || 'da-kenh',
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json?.ok) {
+      onToast(json?.error?.message || 'Không thể tạo Link UTM.', 'error');
+      return;
+    }
+    const shortUrl = `${window.location.origin}/lien-ket/${json.data.shortLink.code}`;
+    setCta((prev) => (prev.includes(shortUrl) ? prev : `${prev.trim()} ${shortUrl}`.trim()));
+    handleUpdateVariant(channel, {
+      firstComment: `Xem chi tiết tại đây: ${shortUrl}`,
+    });
+    onToast(`Đã tạo & gắn Link UTM (${shortUrl}) vào CTA & Bình luận đầu tiên.`, 'success');
+  };
+
   const handleGenerateAiVariants = async () => {
     setAiGenerating(true);
     try {
       const res = await onOptimizeWithAi(currentPayload());
       if (res?.post) {
         setEditingPostId(res.post.id);
+        setAbHooks(res.post.abHooks ?? []);
         const mapped = mapOmniVariantsToUi(res.post, workspace, variants);
         setVariants(mapped);
         onToast(
-          `AI 3 lớp đã tối ưu nội dung theo giọng văn "${TONE_LABELS[tone].name}" cho ${workspace.brandProfile.shopName}.`,
+          `AI 3 lớp đã tối ưu nội dung & sinh 3 Hook A/B/C theo giọng văn "${TONE_LABELS[tone].name}".`,
           'success'
         );
       } else {
@@ -511,14 +739,6 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setAppBuilderOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-gradient-to-r from-indigo-600 to-indigo-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:from-indigo-700 hover:to-indigo-800 cursor-pointer"
-          >
-            <Bot className="w-3.5 h-3.5" />
-            <span>Xưởng Tạo App & 7 Bot AI</span>
-          </button>
           {workspace.role !== 'VIEWER' && (
             <button
               type="button"
@@ -577,7 +797,14 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
             cta={cta}
             policyMode={policyMode}
             tone={tone}
+            contentFramework={contentFramework}
+            abHooks={abHooks}
+            products={products}
+            campaigns={campaigns}
+            selectedProductId={selectedProductId}
+            selectedCampaignId={selectedCampaignId}
             media={media}
+            mediaItems={mediaItems}
             activeChannel={activeChannel}
             variants={variants}
             masterViolations={masterViolations}
@@ -591,13 +818,20 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
             onChangeCta={setCta}
             onChangePolicyMode={setPolicyMode}
             onChangeTone={setTone}
+            onChangeFramework={setContentFramework}
+            onSelectProduct={handleSelectProductFromDropdown}
+            onSelectCampaign={setSelectedCampaignId}
             onSelectMedia={handleSelectMediaWithPresign}
+            onRemoveMediaAt={handleRemoveMediaAt}
+            onMoveMedia={handleMoveMedia}
+            onUploadLocalFiles={(files) => void handleUploadLocalFiles(files)}
             onUploadLocalFile={(file) => void handleUploadLocalFile(file)}
             onUpdateMediaSettings={handleUpdateMediaSettings}
             onUpdateVariant={handleUpdateVariant}
             onGenerateAiVariants={() => void handleGenerateAiVariants()}
             onFixSingleViolation={handleFixSingleViolation}
             onFixAllViolations={handleFixAllViolations}
+            onCreateQuickUtm={handleCreateQuickUtm}
             onDownloadQuickPack={() => void handleOpenQuickPack()}
             onScheduleGoldenHour={(d, t) => void handleScheduleGoldenHour(d, t)}
             onPublishSandboxNow={() => void handlePublishSandboxNow()}
@@ -611,6 +845,7 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
             variants={variants}
             validations={validations}
             media={media}
+            mediaItems={mediaItems}
             hasAnyBlocking={hasAnyBlocking}
             onSelectChannel={setActiveChannel}
           />
@@ -745,40 +980,6 @@ export const ContentStudioView: React.FC<ContentStudioViewProps> = ({
                 <span>Tải Gói Đăng Nhanh (.txt)</span>
               </button>
             </div>
-          </div>
-        </div>
-      )}
-      {appBuilderOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 sm:p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="relative w-full max-w-5xl rounded-2xl bg-white shadow-2xl overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setAppBuilderOpen(false)}
-              className="absolute top-3.5 right-3.5 z-50 rounded-xl bg-slate-800/80 hover:bg-slate-900 p-1.5 text-white transition-colors cursor-pointer"
-              aria-label="Đóng xưởng tạo app"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            <AppBuilderWorkspace
-              workspace={workspace}
-              onApplyCampaignToStudio={(payload) => {
-                setEditingPostId(null);
-                setMasterTitle(payload.title);
-                setMasterContent(payload.sourceContent);
-                setCta(payload.cta);
-                setTone(payload.tone);
-                setPolicyMode(payload.policyMode);
-                if (payload.media) setMedia(payload.media);
-                setVariants(payload.variants);
-                setAppBuilderOpen(false);
-              }}
-              onClose={() => setAppBuilderOpen(false)}
-              onToast={onToast}
-            />
           </div>
         </div>
       )}
