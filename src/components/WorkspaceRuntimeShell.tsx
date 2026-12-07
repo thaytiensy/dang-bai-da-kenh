@@ -214,7 +214,7 @@ function mapUiWorkspace(
         displayName: `${ws.brandName} · ${meta.shortLabel}`,
         handle: bm.handle ?? `@${ws.slug.slice(0, 18)}`,
         status: 'DISCONNECTED',
-        mode: ws.environmentMode ?? 'SANDBOX',
+        mode: 'LIVE',
         accountType: meta.label,
       };
     }
@@ -256,7 +256,7 @@ function mapUiWorkspace(
     slug: ws.slug,
     plan: ws.planTier,
     role,
-    environmentMode: ws.environmentMode ?? 'SANDBOX',
+    environmentMode: 'LIVE',
     brandProfile: {
       shopName: ws.brandName || ws.name,
       handle: bm.handle ?? `@${ws.slug.slice(0, 20)}`,

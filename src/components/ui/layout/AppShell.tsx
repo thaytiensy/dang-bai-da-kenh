@@ -437,57 +437,18 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <div
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
-                  isSandbox
-                    ? 'border-amber-300 bg-amber-50 text-amber-800'
-                    : 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                }`}
-              >
-                {isSandbox ? (
-                  <FlaskConical className="w-3.5 h-3.5 text-amber-600" />
-                ) : (
-                  <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
-                )}
-                <span>{isSandbox ? 'Thử nghiệm' : 'Chạy Thực tế'}</span>
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
+                <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
+                <span>Chạy Thực tế</span>
               </div>
-
-              {canSwitchEnv && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onToggleEnvironmentMode(isSandbox ? 'LIVE' : 'SANDBOX')
-                  }
-                  className="hidden sm:inline-flex items-center rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Đổi sang {isSandbox ? 'Thực tế' : 'Thử nghiệm'}
-                </button>
-              )}
             </div>
           </div>
 
-          {(isSandbox || activeWorkspace.role === 'VIEWER') && (
-            <div
-              className={`border-t px-3 sm:px-6 py-1 text-[11px] font-medium flex items-center justify-between gap-2 ${
-                activeWorkspace.role === 'VIEWER'
-                  ? 'bg-slate-100 border-slate-200 text-slate-700'
-                  : 'bg-amber-50/90 border-amber-200/80 text-amber-900'
-              }`}
-            >
+          {activeWorkspace.role === 'VIEWER' && (
+            <div className="border-t px-3 sm:px-6 py-1 text-[11px] font-medium flex items-center justify-between gap-2 bg-slate-100 border-slate-200 text-slate-700">
               <span className="truncate">
-                {activeWorkspace.role === 'VIEWER'
-                  ? 'Vai trò Người xem: chỉ được xem dữ liệu, không thể chỉnh sửa hoặc đăng bài.'
-                  : 'Chế độ Thử nghiệm đang bật: đăng bài kiểm tra an toàn, không đẩy lên tài khoản thật.'}
+                Vai trò Người xem: chỉ được xem dữ liệu, không thể chỉnh sửa hoặc đăng bài.
               </span>
-              {isSandbox && canSwitchEnv && (
-                <button
-                  type="button"
-                  onClick={() => onToggleEnvironmentMode('LIVE')}
-                  className="sm:hidden shrink-0 font-bold underline cursor-pointer"
-                >
-                  Bật Thực tế
-                </button>
-              )}
             </div>
           )}
         </header>

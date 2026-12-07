@@ -368,14 +368,10 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
       </div>
 
       {/* Thanh tổng quan đồng bộ 6 kênh */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-3 gap-2.5">
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5">
           <p className="text-[11px] font-semibold text-emerald-700">Kênh Thực tế</p>
           <p className="text-lg font-bold text-emerald-900 tabular-nums">{liveCount}</p>
-        </div>
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5">
-          <p className="text-[11px] font-semibold text-amber-700">Kênh Thử nghiệm</p>
-          <p className="text-lg font-bold text-amber-900 tabular-nums">{sandboxCount}</p>
         </div>
         <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2.5">
           <p className="text-[11px] font-semibold text-rose-700">Sắp hết hạn</p>
@@ -410,15 +406,6 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
               )}
-              <button
-                type="button"
-                disabled={!canManage || bulkConnecting}
-                onClick={() => void handleBulkSandbox()}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-              >
-                <FlaskConical className="w-4 h-4" />
-                <span>{bulkConnecting ? 'Đang tạo kết nối...' : 'Bật Thử Nghiệm 6 Kênh 1 Chạm'}</span>
-              </button>
             </div>
           </div>
 
@@ -539,26 +526,15 @@ export const ChannelsView: React.FC<ChannelsViewProps> = ({
                         </button>
                       </>
                     ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={!canManage || blockedByQuota || isLoading}
-                          onClick={() => void handleConnect(conn.channel, 'SANDBOX')}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-45 cursor-pointer"
-                        >
-                          <FlaskConical className="w-3.5 h-3.5" />
-                          <span>Bật Thử nghiệm</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canManage || blockedByQuota || isLoading}
-                          onClick={() => void handleConnect(conn.channel, 'LIVE')}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-45 cursor-pointer"
-                        >
-                          <PlugZap className="w-3.5 h-3.5" />
-                          <span>Kết nối Thực tế</span>
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        disabled={!canManage || blockedByQuota || isLoading}
+                        onClick={() => void handleConnect(conn.channel, 'LIVE')}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-45 cursor-pointer"
+                      >
+                        <PlugZap className="w-3.5 h-3.5" />
+                        <span>Kết nối Thực tế</span>
+                      </button>
                     )}
                   </div>
                 </article>

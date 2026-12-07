@@ -175,41 +175,14 @@ export const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'login' }) => 
         {/* Cột phải: Đăng nhập / Đăng ký */}
         <div className="lg:col-span-6">
           <div className="rounded-2xl border border-white/50 bg-white p-5 sm:p-7 shadow-2xl">
-            {/* Nút Vào nhanh Bản Dùng Thử (1 chạm) */}
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/85 p-4 mb-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
-                    Trải nghiệm tức thì
-                  </p>
-                  <p className="mt-0.5 text-sm font-medium text-slate-900">
-                    Vào ngay Không gian Dùng thử (gói Chuyên nghiệp) với 6 kênh mô phỏng
-                  </p>
-                </div>
-              </div>
-                <button
-                  type="button"
-                  onClick={() => void handleQuickDemo()}
-                  disabled={loadingMode !== 'none'}
-                  className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60 transition cursor-pointer"
-                >
-                  {loadingMode === 'demo' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Zap className="w-4 h-4" />
-                  )}
-                  <span>Vào nhanh Bản Dùng Thử (1 chạm)</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="relative flex items-center py-2 mb-4">
-                <div className="grow border-t border-slate-200" />
-                <span className="shrink mx-3 text-xs font-medium text-slate-500">
-                  hoặc dùng tài khoản của bạn
-                </span>
-                <div className="grow border-t border-slate-200" />
-              </div>
+            <div className="mb-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
+                Hệ thống vận hành thực tế
+              </p>
+              <p className="mt-0.5 text-sm font-medium text-slate-900">
+                Đăng nhập tài khoản để quản lý kho sản phẩm và đăng bài thật lên các kênh MXH
+              </p>
+            </div>
 
               {/* Chuyển Đăng nhập / Đăng ký */}
               <div
